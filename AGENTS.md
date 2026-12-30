@@ -8,6 +8,11 @@ SSH Helper：Windows 桌面应用。在界面里管理 SSH 主机和私钥（加
 
 ```
 nsh.json  App.tsx  src/   界面：NSH（Native Shell）TSX，只负责显示和输入
+  src/core/              核心进程的连接、消息类型、状态
+  src/ui/                组件和图标；页面只用这里的组件，规则见 DESIGN.md
+  src/pages/             各个页面
+  src/test/              界面测试用的假核心
+bin/                     ssh-core.exe，不进 git，打包前从 WSL 复制过来
 core/                     后台核心 ssh-core.exe：Rust，SSH 连接池、保险库、审批、护栏、HTTP MCP
 ```
 
@@ -23,6 +28,9 @@ core/                     后台核心 ssh-core.exe：Rust，SSH 连接池、保
   wsl bash -lc 'cd /mnt/d/work2/SshHelper.NSH/core && CARGO_TARGET_DIR=$HOME/.cache/ssh-helper-target cargo test'
   # 生成 ssh-core.exe，在 WSL 的 ~/.cache/ssh-helper-target-win/x86_64-pc-windows-msvc/release/
   wsl bash -lc 'cd /mnt/d/work2/SshHelper.NSH/core && CARGO_TARGET_DIR=$HOME/.cache/ssh-helper-target-win cargo xwin build --release --target x86_64-pc-windows-msvc'
+  # 复制到 bin/，再打包（结果在 .nsh/out/）
+  wsl bash -lc 'mkdir -p /mnt/d/work2/SshHelper.NSH/bin && cp $HOME/.cache/ssh-helper-target-win/x86_64-pc-windows-msvc/release/ssh-core.exe /mnt/d/work2/SshHelper.NSH/bin/'
+  nsh package --target windows
   ```
   编译产物不要放在 `/mnt/d`，很慢。
 - `asset:/` 程序在 `nsh run` 下不可用，只在打包后的应用里可用。
@@ -33,6 +41,7 @@ core/                     后台核心 ssh-core.exe：Rust，SSH 连接池、保
 - 护栏（`core/src/policy.rs`）留在工具内部，只拦会让机器报废的命令。误报按 bug 处理。改规则时同时补 `core/tests` 里拦截和放行两类用例。
 - 没有按主机分级的标记。
 - 应用从不自己删除服务器上的文件。
+- 私钥只能通过界面里的“安装到本机”离开保险库，每次都要主密码。不给 AI 提供对应的工具。它从不覆盖已有文件。
 - 错误提示不能透露隐藏主机的存在。私钥、口令、主密码不能出现在日志、错误信息或发给界面的数据里。
 - 审批方式存在保险库里，不放明文配置：否则本机的 AI 改一个文件就能关掉询问。
 - 测试用的主机一律用 TEST-NET 地址（`192.0.2.x`），或测试自己起的本机临时 sshd。不改 `~/.ssh/config`，不连接真实服务器。

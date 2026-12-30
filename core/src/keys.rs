@@ -77,6 +77,8 @@ fn record(name: &str, private_key: Zeroizing<String>, passphrase: Option<&str>, 
         fingerprint: fingerprint(key.public_key()),
         public_key: public.to_openssh().unwrap_or_default(),
         created_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_secs()),
+        file: None,
+        sites: Vec::new(),
     }
 }
 
@@ -91,6 +93,19 @@ pub fn generate(name: &str) -> Result<Key, KeyError> {
     key.set_comment(name);
     let text = key.to_openssh(LineEnding::LF).map_err(|_| KeyError::Generate)?;
     Ok(record(name, Zeroizing::new(text.to_string()), None, &key))
+}
+
+/// The key as a file OpenSSH reads, protected by its passphrase as before.
+pub fn file_text(key: &Key) -> Result<Zeroizing<String>, KeyError> {
+    if !key.private_key.starts_with("PuTTY") {
+        return Ok(Zeroizing::new(key.private_key.lines().map(str::trim).collect::<Vec<_>>().join("\n")));
+    }
+    let passphrase = key.passphrase.as_ref().map(|value| value.as_str());
+    let mut private = parse(&key.private_key, passphrase)?;
+    if let Some(passphrase) = passphrase {
+        private = private.encrypt(&mut russh::keys::key::safe_rng(), passphrase).map_err(|_| KeyError::Unreadable)?;
+    }
+    private.to_openssh(LineEnding::LF).map_err(|_| KeyError::Unreadable)
 }
 
 #[cfg(test)]
@@ -144,6 +159,20 @@ mod tests {
             }
             let key = import("k", &text, Some("open sesame")).unwrap_or_else(|error| panic!("{args:?}: {error}"));
             assert_eq!(key.public_key.split(' ').nth(1), public.split(' ').nth(1), "{args:?}");
+            assert_eq!(file_text(&key).unwrap().trim(), text.trim(), "{args:?}");
         }
+    }
+
+    /// The files are throwaway keys made by puttygen.
+    #[test]
+    fn a_putty_key_becomes_one_openssh_reads() {
+        for (text, passphrase) in [(include_str!("../tests/keys/plain.ppk"), None), (include_str!("../tests/keys/protected.ppk"), Some("open sesame"))] {
+            let key = import("k", text, passphrase).unwrap();
+            let file = file_text(&key).unwrap();
+            assert!(file.contains("BEGIN OPENSSH PRIVATE KEY"));
+            assert_eq!(is_encrypted(&file), passphrase.is_some());
+            assert_eq!(import("k", &file, passphrase).unwrap().fingerprint, key.fingerprint);
+        }
+        assert_eq!(import("k", include_str!("../tests/keys/protected.ppk"), None).err(), Some(KeyError::NeedsPassphrase));
     }
 }

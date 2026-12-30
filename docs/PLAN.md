@@ -2,41 +2,51 @@
 
 ## 进度
 
-已完成并有测试（`core/`，31 个测试全部通过）：
+核心、界面、打包都已完成。核心 50 个测试（`core/`，在 WSL 里跑），界面 16 个测试（`src/App.test.tsx`），全部通过。
 
 - [x] `policy.rs` 护栏：与原实现在约 19.7 万条生成的命令上结论完全一致；仓库里留了 3218 条样本
 - [x] `redact.rs` 输出脱敏：与原实现在 4000 段文本上一致
-- [x] `deadline.rs` 期限、`alias.rs` 别名建议、`errors.rs` 错误码
-- [x] `vault.rs` 保险库、`keys.rs` 私钥（OpenSSH / PEM / PKCS8 / PuTTY，加密与否都支持；PuTTY 格式还没有测试）
-- [x] `hostkey.rs` 主机指纹、`capture.rs` 输出截取
-- [x] `pool.rs` 连接池：执行命令、会话、超时与取消（杀掉整棵进程树）、提前应答、后台任务
-- [x] `transfer.rs` 上传下载
+- [x] `vault.rs`、`keys.rs`、`hostkey.rs`、`pool.rs`（密钥、密码、ssh-agent 登录，跳板机）、`transfer.rs`
+- [x] `approvals.rs` 审批队列、`activity.rs` 活动记录、`core.rs` 共享状态
+- [x] `tools.rs` 三个工具、`mcp.rs` HTTP MCP、`sshconfig.rs` 导入、`service.rs` 界面请求、`main.rs` stdio 循环
+- [x] 界面、托盘、审批窗口
+- [x] `install.rs` 把密钥安装到本机 `~/.ssh`；备份与恢复（`vault.rs`）
+- [x] `nsh package`：得到目录、zip 和安装包
 
-`tests/ssh.rs` 用本机临时 sshd 测试真实连接（在 WSL 里跑）。还没有实测的：ssh-agent 登录；核心在 Windows 上只通过了编译检查，没有运行过。
+实际跑过的：
 
-还没写，按这个顺序做：
+- `tests/ssh.rs`、`tests/login.rs`、`tests/service.rs` 用本机临时 sshd（在 WSL 里跑）。
+- Windows 上的 `ssh-core.exe`：连接 WSL 里的临时 sshd，执行命令（含中文输出）、上传、扫描 SSH 配置、锁定、拒绝第二个实例、stdin 关闭后退出。
+- 真界面 + 真核心：设主密码、导入私钥、加主机、MCP 调用弹出审批、允许后客户端拿到结果。
+- 打包后的应用：启动核心并监听端口、关到托盘、审批窗口出现且不抢焦点、再次启动时唤回主窗口、应用被强制结束后核心也退出。
+- 安装包：静默安装到当前用户、运行、卸载；卸载后程序文件、快捷方式和注册项都清掉，数据保留。安装包没有代码签名。
+- 换电脑（真的 Windows 核心、临时目录）：0.1.0 建的保险库用 0.2.0 打开、导出、在另一处恢复、安装密钥，Windows 自带的 OpenSSH 能读；写进 WSL 后权限是 700 / 600。0.2.0 的安装包只构建，没有试装。
 
-1. [ ] `approvals.rs` 审批队列
-2. [ ] `tools.rs` 三个工具：参数、返回结构、说明文字照搬原 `lib/tools.js`，去掉日志旁路分析
-3. [ ] `mcp.rs` HTTP MCP（axum）：结构化结果的精简规则照搬原 `mcp/server.js`
-4. [ ] `sshconfig.rs` 从 `~/.ssh/config` 导入（Windows 的，以及正在运行的 WSL 发行版的）
-5. [ ] `service.rs` 总状态和界面请求，`main.rs` stdio 循环（现在的 `main.rs` 是空的）
-6. [ ] 端到端测试：HTTP 客户端 → 审批 → 临时 sshd
-7. [ ] 界面：先 `nsh.json` 主题、`DESIGN.md`（含动效清单）、`src/ui`，再做页面
-8. [ ] 打包、README
+还没有实测的：
+
+- ssh-agent 登录
+- 系统的打开、保存文件对话框（界面测试里用假的代替）
+- 真实的 Claude Code / Codex / Cursor 客户端（只用 HTTP 请求模拟过）
+- 开机启动、只用键盘操作、读屏、减少动态效果、放大文字
+
+已知限制：Windows 版 `ssh-keygen -m PKCS8` 生成的带口令私钥读不了，会误报“口令不正确”（在 Windows 上跑 `cargo test --lib` 时也因此有一项失败）。
 
 ## 接手须知
 
-- 原实现：https://github.com/bcdws/dsh-ssh-helper 的 `lib/` 和 `mcp/`，行为以它为准，DSH 部分不移植。
+- 原实现：https://github.com/bcdws/dsh-ssh-helper 的 `lib/` 和 `mcp/`，护栏、脱敏和期限以它为准，DSH 部分不移植。
 - 有意与原实现不同的地方：
+  - 工具只保留必要参数，结果是纯文本，不返回结构化内容；失败时以 `[error: <错误码>]` 结尾。
+  - 支持密码登录（含键盘交互）和跳板机。
   - 不做后台自动重连和空闲断开，下次调用时再连。
   - 本地路径必须是绝对路径；不能指向本应用的数据目录。
   - 下载先写临时文件再改名，中断时不破坏旧文件。
   - 输出过长时同时保留真正的开头和结尾（原实现只保留末尾一段）。
   - 服务器上的日志目录是 `~/.local/state/ssh-helper/logs`，可用环境变量 `SSH_HELPER_LOG_DIR` 改。
 - 主机指纹在登录成功之后才固定，由 `HostKeys::pin` 回调写进保险库。
-- `Pool::connection(Target)` 发现地址、用户、别名或 `auth_id` 变化时会关掉旧连接。改密钥时要让 `auth_id` 跟着变。
-- 界面程序启动参考：`process.spawn("asset:/…/ssh-core.exe", [], { stdin: "pipe", lines: true })`，NSH 0.11.0 起支持；`nsh.json` 里用 `"windows": { "assets": [...] }` 带上 exe。`nsh run` 下没有 `asset:`，开发时需要退回到 PATH 里的 `ssh-core`（要 `process.execute` 授权）。
+- `Pool::connection(Target)` 发现地址、用户、别名或 `auth_id` 变化时会关掉旧连接。改密钥时要让 `auth_id` 跟着变。跳板机的地址、登录方式或指纹变化也算。
+- `src/core/link.ts` 先启动 `asset:/bin/ssh-core.exe`，失败时退回 PATH 里的 `ssh-core`（`nsh run` 下没有 `asset:`）。
+- `nsh.json` 的 `window` 只对第一次打开的窗口有效。从托盘重新打开的窗口用 `src/App.tsx` 里 `<Window>` 的属性，两处要一致。
+- 审批窗口里不要放 `Toaster`：提示条会盖住按钮。
 - NSH 的 `net` 模块不能监听端口，所以 HTTP 服务只能放在核心里。
 - 写界面前先读 https://nsh.dev/docs/design-guides.md 和 https://nsh.dev/docs/coding-guides.md ，每个元素用之前查 `https://nsh.dev/elements/<名字>.md`。
 - 安装包 `-setup.exe` 需要 Inno Setup 6（`winget install JRSoftware.InnoSetup`），没有它只会得到目录和 zip。
@@ -48,12 +58,23 @@
 - 原子写：临时文件 → fsync → 改名。
 - 内容：主机、密钥、MCP token、设置（包括审批方式）。明文 `settings.json` 只有 `{port, tokenHash}`，这样锁定时也能校验客户端身份。
 - 错误码：`bad_password`、`weak_password`、`locked`、`exists`、`vault_corrupt`。
-- 主机：`{id, alias, host, port, user, auth: key|agent, keyId, remark, hidden, hostKey}`。密钥：`{id, name, privateKey, passphrase?, type, fingerprint, publicKey, createdAt}`。
-- 只支持密钥和 ssh-agent 登录，不支持 SSH 密码登录。界面拿不到已保存的私钥。使用中的密钥不能删。
+- 主机：`{id, alias, host, port, user, auth: key|password|agent, keyId, jumpId, remark, hidden, hostKey}`。密钥：`{id, name, privateKey, passphrase?, type, fingerprint, publicKey, createdAt, file?, sites[]}`。
+- 主机的登录密码另存在保险库的 `passwords` 里，发给界面的只有 `hasPassword`。界面拿不到已保存的私钥和密码。使用中的密钥不能删。
+- 备份就是整个加密的 `vault.json`，不含端口（它在 `settings.json`）。恢复前先用备份的主密码验证，再把原来的文件另存为 `vault.<时间>.json`。令牌也一起恢复，所以旧的客户端配置继续有效。损坏的保险库也可以这样恢复。
+
+## 安装密钥到本机
+
+给 git 这类自己读 `~/.ssh` 的程序用。私钥只在这里离开保险库。
+
+- 只能在界面里发起，每次验证主密码；MCP 没有对应的工具。
+- `key.plan` 只看不写；`key.install` 带上用户看过的配置文字，不一致就拒绝（`changed`）。
+- 不覆盖任何文件：同名不同内容时要求换名。`config` 先备份成 `config.bak.<时间>`，只在末尾追加（不改名替换，它可能是指向 dotfiles 的链接）；已经有这个网站的配置时不动，只提示。
+- 新文件先设好权限再写内容：WSL 里用 `chmod`，Windows 上用 `icacls`。PuTTY 格式转成 OpenSSH，口令保留。
+- 从 SSH 配置导入时，代码网站（GitHub 等，或用户名是 `git`）只导入密钥，并记住文件名、网站、实际地址和端口（例如 `ssh.github.com:443`）。
 
 ## 主机指纹
 
-首次连接时固定到保险库。没有固定过、但本机 `known_hosts` 里有不一致的记录时拒绝。不一致就拒绝连接，界面显示新旧指纹，由用户决定是否信任新的。
+首次连接时固定到保险库。跳板机逐个校验，各用自己的指纹。没有固定过、但本机 `known_hosts` 里有不一致的记录时拒绝。端口不是 22 时只看 `[主机]:端口` 的记录，不看 22 端口的。不一致就拒绝连接，界面显示新旧指纹，由用户决定是否信任新的。
 
 ## 审批
 

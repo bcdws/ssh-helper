@@ -15,6 +15,7 @@ use aes_gcm::{
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use unicode_normalization::UnicodeNormalization;
@@ -41,6 +42,8 @@ pub enum VaultError {
     Corrupt,
     #[error("无法写入保险库文件")]
     Write,
+    #[error("这不是 SSH Helper 的备份文件")]
+    NotBackup,
 }
 
 impl VaultError {
@@ -53,6 +56,7 @@ impl VaultError {
             VaultError::Missing => "missing",
             VaultError::Corrupt => "vault_corrupt",
             VaultError::Write => "write_failed",
+            VaultError::NotBackup => "not_backup",
         }
     }
 }
@@ -67,6 +71,7 @@ pub enum AuthKind {
     #[default]
     Key,
     Agent,
+    Password,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,6 +86,9 @@ pub struct Host {
     pub auth: AuthKind,
     #[serde(default)]
     pub key_id: Option<String>,
+    /// The host this one is reached through.
+    #[serde(default)]
+    pub jump_id: Option<String>,
     #[serde(default)]
     pub remark: String,
     #[serde(default)]
@@ -88,6 +96,14 @@ pub struct Host {
     /// The trusted host key, in OpenSSH form (`ssh-ed25519 AAAA…`).
     #[serde(default)]
     pub host_key: Option<String>,
+}
+
+/// A git server, as an SSH config names it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Site {
+    pub alias: String,
+    pub host: String,
+    pub port: u16,
 }
 
 /// No `Debug`: it must not be possible to print one by accident.
@@ -106,6 +122,12 @@ pub struct Key {
     pub public_key: String,
     /// Unix seconds.
     pub created_at: u64,
+    /// What its file was called where it came from.
+    #[serde(default)]
+    pub file: Option<String>,
+    /// The git servers it is for.
+    #[serde(default)]
+    pub sites: Vec<Site>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -138,6 +160,9 @@ impl Default for Settings {
 pub struct Contents {
     pub hosts: Vec<Host>,
     pub keys: Vec<Key>,
+    /// Login passwords by host id. Apart from `Host`, which is printable and
+    /// goes to the window.
+    pub passwords: BTreeMap<String, Zeroizing<String>>,
     pub token: Zeroizing<String>,
     pub settings: Settings,
 }
@@ -281,6 +306,20 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
+/// The time now, for the name of a copy: `20261230-093000Z`.
+pub fn stamp() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_secs());
+    let (days, seconds) = (now / 86400 + 719_468, now % 86400);
+    // Days to a date, counting years from March.
+    let (era, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let (day, month) = (day - (153 * month + 2) / 5 + 1, if month < 10 { month + 3 } else { month - 9 });
+    let year = era * 400 + year + u64::from(month <= 2);
+    format!("{year:04}{month:02}{day:02}-{:02}{:02}{:02}Z", seconds / 3600, seconds / 60 % 60, seconds % 60)
+}
+
 // ── the vault ───────────────────────────────────────────────────────────────
 
 struct Open {
@@ -290,14 +329,14 @@ struct Open {
 
 #[derive(Default)]
 struct State {
+    /// Set when a file exists but cannot be parsed; only a restore replaces it.
+    corrupt: bool,
     file: Option<File>,
     open: Option<Open>,
 }
 
 pub struct Vault {
     path: PathBuf,
-    /// Set when a file exists but cannot be parsed; it is never overwritten.
-    corrupt: bool,
     state: Mutex<State>,
 }
 
@@ -310,7 +349,7 @@ impl Vault {
             },
             Err(error) => (None, error.kind() != std::io::ErrorKind::NotFound),
         };
-        Vault { path, corrupt, state: Mutex::new(State { file, open: None }) }
+        Vault { path, state: Mutex::new(State { corrupt, file, open: None }) }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -318,11 +357,12 @@ impl Vault {
     }
 
     pub fn is_corrupt(&self) -> bool {
-        self.corrupt
+        self.state().corrupt
     }
 
     pub fn exists(&self) -> bool {
-        self.corrupt || self.state().file.is_some()
+        let state = self.state();
+        state.corrupt || state.file.is_some()
     }
 
     pub fn is_unlocked(&self) -> bool {
@@ -336,10 +376,11 @@ impl Vault {
 
     /// The header, for a derivation that runs without holding the lock.
     fn file(&self) -> Result<File> {
-        if self.corrupt {
+        let state = self.state();
+        if state.corrupt {
             return Err(VaultError::Corrupt);
         }
-        self.state().file.clone().ok_or(VaultError::Missing)
+        state.file.clone().ok_or(VaultError::Missing)
     }
 
     pub fn create(&self, password: &str, contents: Contents) -> Result<()> {
@@ -353,7 +394,7 @@ impl Vault {
             return Err(VaultError::Exists);
         }
         self.save(&file)?;
-        *state = State { file: Some(file), open: Some(Open { data_key, contents }) };
+        *state = State { corrupt: false, file: Some(file), open: Some(Open { data_key, contents }) };
         Ok(())
     }
 
@@ -392,6 +433,32 @@ impl Vault {
         Ok(())
     }
 
+    /// Everything, still encrypted.
+    pub fn backup(&self) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec_pretty(&self.file()?).expect("plain data serializes"))
+    }
+
+    /// Take over a backup made with `password`, and open it. What was here
+    /// before stays next to it in a file of its own; returns its name.
+    pub fn restore(&self, backup: &[u8], password: &str) -> Result<Option<String>> {
+        let file: File = serde_json::from_slice(backup).map_err(|_| VaultError::NotBackup)?;
+        let data_key = file.unwrap(password)?;
+        let contents = file.contents(&data_key)?;
+        let mut state = self.state();
+        let kept = match std::fs::read(&self.path) {
+            Ok(before) => {
+                let name = format!("vault.{}.json", stamp());
+                write_atomic(&self.path.with_file_name(&name), &before).map_err(|_| VaultError::Write)?;
+                Some(name)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return Err(VaultError::Write),
+        };
+        self.save(&file)?;
+        *state = State { corrupt: false, file: Some(file), open: Some(Open { data_key, contents }) };
+        Ok(kept)
+    }
+
     pub fn read<T>(&self, read: impl FnOnce(&Contents) -> T) -> Result<T> {
         self.state().open.as_ref().map(|open| read(&open.contents)).ok_or(VaultError::Locked)
     }
@@ -399,7 +466,7 @@ impl Vault {
     /// Change the contents. Nothing changes when `edit` or the write fails.
     pub fn update<T, E: From<VaultError>>(&self, edit: impl FnOnce(&mut Contents) -> std::result::Result<T, E>) -> std::result::Result<T, E> {
         let mut state = self.state();
-        let State { file, open } = &mut *state;
+        let State { file, open, .. } = &mut *state;
         let (Some(file), Some(open)) = (file, open) else { return Err(VaultError::Locked.into()) };
         let mut draft = open.contents.clone();
         let value = edit(&mut draft)?;

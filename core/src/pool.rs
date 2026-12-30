@@ -13,13 +13,15 @@ use russh::client::{self, AuthResult, Handle, Msg};
 use russh::keys::{Algorithm, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, ChannelWriteHalf, Sig};
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+use zeroize::Zeroizing;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const KEEPALIVE: Duration = Duration::from_secs(15);
@@ -50,6 +52,7 @@ fn random_hex(bytes: usize) -> String {
 pub enum Auth {
     Key(Arc<PrivateKey>),
     Agent,
+    Password(Zeroizing<String>),
     /// The key is missing or does not open.
     Unusable(String),
 }
@@ -66,12 +69,33 @@ pub struct Target {
     pub pin: Option<String>,
     /// Identifies the credentials, to notice a change.
     pub auth_id: String,
+    /// The host this one is reached through, with a login of its own.
+    pub jump: Option<Box<Target>>,
 }
 
 impl Target {
     /// The same machine, login and credentials: a live connection stays valid.
     fn same_as(&self, other: &Target) -> bool {
         self.host == other.host && self.port == other.port && self.user == other.user && self.auth_id == other.auth_id
+            && match (&self.jump, &other.jump) {
+                (None, None) => true,
+                (Some(mine), Some(theirs)) => mine.id == theirs.id && mine.same_as(theirs),
+                _ => false,
+            }
+    }
+
+    /// The same host keys on every hop. One that was not known when this
+    /// connection opened was remembered by it.
+    fn trusts_like(&self, other: &Target, connected: bool) -> bool {
+        (self.pin == other.pin || (self.pin.is_none() && connected))
+            && match (&self.jump, &other.jump) {
+                (Some(mine), Some(theirs)) => mine.trusts_like(theirs, connected),
+                (mine, theirs) => mine.is_none() && theirs.is_none(),
+            }
+    }
+
+    fn hops(&self) -> u32 {
+        1 + self.jump.as_ref().map_or(0, |jump| jump.hops())
     }
 
     fn describe(&self) -> String {
@@ -89,6 +113,8 @@ pub trait HostKeys: Send + Sync {
 /// A host key that was refused, waiting for the user to look at it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OfferedKey {
+    /// The host it belongs to: the one called, or a jump host on the way.
+    pub host_id: String,
     pub offered: String,
     pub expected: Vec<String>,
 }
@@ -97,11 +123,14 @@ pub struct OfferedKey {
 
 #[derive(Default)]
 struct Seen {
-    offered: Option<String>,
+    /// Accepted keys of hosts that had none pinned, by host id.
+    offered: Vec<(String, String)>,
     mismatch: Option<OfferedKey>,
 }
 
 struct Verifier {
+    host_id: String,
+    pinned: bool,
     trusted: Vec<String>,
     seen: Arc<Mutex<Seen>>,
 }
@@ -116,16 +145,20 @@ impl client::Handler for Verifier {
         let verdict = hostkey::judge(&offered, &self.trusted);
         let mut seen = lock(&self.seen);
         if let Verdict::Mismatch { expected } = verdict {
-            seen.mismatch = Some(OfferedKey { offered, expected });
+            seen.mismatch = Some(OfferedKey { host_id: self.host_id.clone(), offered, expected });
             return Ok(false);
         }
-        seen.offered = Some(offered);
+        if !self.pinned {
+            seen.offered.push((self.host_id.clone(), offered));
+        }
         Ok(true)
     }
 }
 
 struct Live {
     handle: Handle<Verifier>,
+    /// The connections to the jump hosts, which carry this one.
+    _hops: Vec<Handle<Verifier>>,
     since: Instant,
 }
 
@@ -181,19 +214,62 @@ async fn agent_login(handle: &mut Handle<Verifier>, user: &str) -> Result<bool> 
     Ok(false)
 }
 
-async fn open_transport(target: &Target, trusted: Vec<String>, seen: Arc<Mutex<Seen>>) -> Result<Handle<Verifier>> {
-    let auth = match &target.auth {
-        Auth::Unusable(reason) => return Err(Failure::new(Code::KeyUnusable, reason.clone())),
-        auth => auth.clone(),
-    };
-    let mut addresses = tokio::net::lookup_host((target.host.as_str(), target.port))
-        .await
-        .map_err(|_| Failure::new(Code::HostUnreachable, format!("cannot resolve {}", target.host)))?
-        .peekable();
-    if addresses.peek().is_none() {
-        return Err(Failure::new(Code::HostUnreachable, format!("cannot resolve {}", target.host)));
+/// Log in with a password. Many servers only ask for it through
+/// keyboard-interactive, so that is tried next; a second secret (a one-time
+/// code) cannot be answered from here.
+async fn password_login(handle: &mut Handle<Verifier>, user: &str, password: &str) -> std::result::Result<bool, russh::Error> {
+    use client::KeyboardInteractiveAuthResponse as Reply;
+    use russh::MethodKind;
+    match handle.authenticate_password(user, password).await? {
+        AuthResult::Success => return Ok(true),
+        AuthResult::Failure { remaining_methods, partial_success } => {
+            if partial_success || !remaining_methods.contains(&MethodKind::KeyboardInteractive) {
+                return Ok(false);
+            }
+        }
     }
-    let stream = tokio::net::TcpStream::connect(&addresses.collect::<Vec<_>>()[..]).await.map_err(|error| {
+    let mut reply = handle.authenticate_keyboard_interactive_start(user, None).await?;
+    let mut answered = false;
+    loop {
+        reply = match reply {
+            Reply::Success => return Ok(true),
+            Reply::Failure { .. } => return Ok(false),
+            Reply::InfoRequest { prompts, .. } => {
+                let secret = prompts.iter().filter(|prompt| !prompt.echo).count();
+                if secret > 1 || prompts.len() > secret || (secret == 1 && std::mem::replace(&mut answered, true)) {
+                    return Ok(false);
+                }
+                handle.authenticate_keyboard_interactive_respond(vec![password.to_string(); secret]).await?
+            }
+        };
+    }
+}
+
+async fn login(handle: &mut Handle<Verifier>, target: &Target) -> Result<()> {
+    let lost = |error: russh::Error| Failure::new(handshake_failure(&error), error.to_string());
+    let (accepted, what) = match &target.auth {
+        Auth::Key(key) => {
+            let hash = match key.algorithm() {
+                Algorithm::Rsa { .. } => handle.best_supported_rsa_hash().await.ok().flatten().flatten(),
+                _ => None,
+            };
+            let result = handle.authenticate_publickey(&target.user, PrivateKeyWithHashAlg::new(key.clone(), hash)).await.map_err(lost)?;
+            (result.success(), "key")
+        }
+        Auth::Agent => (agent_login(handle, &target.user).await?, "key"),
+        Auth::Password(password) => (password_login(handle, &target.user, password).await.map_err(lost)?, "password"),
+        Auth::Unusable(reason) => return Err(Failure::new(Code::KeyUnusable, reason.clone())),
+    };
+    if accepted { Ok(()) } else { Err(Failure::new(Code::AuthFailed, format!("authentication failed: the server did not accept the {what}"))) }
+}
+
+async fn tcp_connect(target: &Target) -> Result<tokio::net::TcpStream> {
+    let unresolved = || Failure::new(Code::HostUnreachable, format!("cannot resolve {}", target.host));
+    let addresses: Vec<_> = tokio::net::lookup_host((target.host.as_str(), target.port)).await.map_err(|_| unresolved())?.collect();
+    if addresses.is_empty() {
+        return Err(unresolved());
+    }
+    let stream = tokio::net::TcpStream::connect(&addresses[..]).await.map_err(|error| {
         use std::io::ErrorKind as Io;
         let code = match error.kind() {
             Io::ConnectionRefused => Code::ConnectionRefused,
@@ -203,32 +279,57 @@ async fn open_transport(target: &Target, trusted: Vec<String>, seen: Arc<Mutex<S
         Failure::new(code, error.to_string())
     })?;
     let _ = stream.set_nodelay(true);
+    Ok(stream)
+}
+
+async fn handshake<S>(stream: S, target: &Target, known_hosts: Option<&Path>, seen: &Arc<Mutex<Seen>>) -> Result<Handle<Verifier>>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let trusted = hostkey::trusted_keys(target.pin.as_deref(), known_hosts, &target.host, target.port);
     let mut config = client::Config::default();
     config.keepalive_interval = Some(KEEPALIVE);
     config.keepalive_max = 4;
     config.preferred.key = hostkey::preferred_algorithms(&config.preferred.key, &trusted).into();
-    let mut handle = client::connect_stream(Arc::new(config), stream, Verifier { trusted, seen: seen.clone() }).await.map_err(|error| {
-        if lock(&seen).mismatch.is_some() {
+    let verifier = Verifier { host_id: target.id.clone(), pinned: target.pin.is_some(), trusted, seen: seen.clone() };
+    client::connect_stream(Arc::new(config), stream, verifier).await.map_err(|error| {
+        if lock(seen).mismatch.is_some() {
             return Failure::new(Code::HostKeyMismatch, "the host key differs from the trusted one");
         }
         Failure::new(handshake_failure(&error), error.to_string())
-    })?;
-    let accepted = match auth {
-        Auth::Key(key) => {
-            let hash = match key.algorithm() {
-                Algorithm::Rsa { .. } => handle.best_supported_rsa_hash().await.ok().flatten().flatten(),
-                _ => None,
-            };
-            let result = handle
-                .authenticate_publickey(&target.user, PrivateKeyWithHashAlg::new(key, hash))
-                .await
-                .map_err(|error| Failure::new(handshake_failure(&error), error.to_string()))?;
-            matches!(result, AuthResult::Success)
+    })
+}
+
+/// A logged-in connection to `target`, followed by those to the jump hosts it
+/// runs through. Every hop is verified and authenticated on its own.
+fn open_transport<'a>(
+    target: &'a Target,
+    known_hosts: Option<&'a Path>,
+    seen: Arc<Mutex<Seen>>,
+) -> Pin<Box<dyn Future<Output = Result<Vec<Handle<Verifier>>>> + Send + 'a>> {
+    Box::pin(async move {
+        if let Auth::Unusable(reason) = &target.auth {
+            return Err(Failure::new(Code::KeyUnusable, reason.clone()));
         }
-        Auth::Agent => agent_login(&mut handle, &target.user).await?,
-        Auth::Unusable(_) => unreachable!("checked above"),
-    };
-    if accepted { Ok(handle) } else { Err(Failure::new(Code::AuthFailed, "authentication failed: the server did not accept the key")) }
+        let (mut handle, hops) = match &target.jump {
+            None => (handshake(tcp_connect(target).await?, target, known_hosts, &seen).await?, Vec::new()),
+            Some(jump) => {
+                // Which host that is stays out of the message: the agent may
+                // not be allowed to see it.
+                let hops = open_transport(jump, known_hosts, seen.clone())
+                    .await
+                    .map_err(|failure| Failure::new(failure.code, format!("the jump host cannot be used ({})", failure.code.as_str())))?;
+                let channel = hops[0].channel_open_direct_tcpip(target.host.as_str(), target.port.into(), "127.0.0.1", 0).await.map_err(|_| {
+                    Failure::new(Code::HostUnreachable, format!("the jump host could not reach {}:{}", target.host, target.port))
+                })?;
+                (handshake(channel.into_stream(), target, known_hosts, &seen).await?, hops)
+            }
+        };
+        login(&mut handle, target).await?;
+        let mut all = vec![handle];
+        all.extend(hops);
+        Ok(all)
+    })
 }
 
 // ── one host ────────────────────────────────────────────────────────────────
@@ -246,6 +347,7 @@ struct Stats {
     connecting: bool,
     connects: u64,
     last_error: Option<String>,
+    last_code: Option<Code>,
     offered: Option<OfferedKey>,
     last_used: Option<Instant>,
     last_command: Option<(String, Instant)>,
@@ -262,6 +364,7 @@ pub struct Status {
     pub idle_seconds: Option<u64>,
     pub connects: u64,
     pub last_error: Option<String>,
+    pub last_code: Option<Code>,
     pub offered: Option<OfferedKey>,
     pub last_command: Option<(String, u64)>,
     pub commands: u64,
@@ -328,28 +431,27 @@ impl Connection {
 
         let seen: Arc<Mutex<Seen>> = Default::default();
         let known_hosts = self.keys.known_hosts();
-        let trusted = hostkey::trusted_keys(self.target.pin.as_deref(), known_hosts.as_deref(), &self.target.host, self.target.port);
         let opened = tokio::select! {
-            opened = tokio::time::timeout(CONNECT_TIMEOUT, open_transport(&self.target, trusted, seen.clone())) =>
+            opened = tokio::time::timeout(CONNECT_TIMEOUT * self.target.hops(), open_transport(&self.target, known_hosts.as_deref(), seen.clone())) =>
                 opened.unwrap_or_else(|_| Err(Failure::new(Code::ConnectTimeout, "timed out while waiting for the SSH handshake"))),
             () = self.closed.cancelled() => Err(Failure::new(Code::TransportLost, "the connection was closed")),
         };
         drop(connecting);
         let mut stats = lock(&self.stats);
         match opened {
-            Ok(handle) => {
+            Ok(mut hops) => {
+                let handle = hops.remove(0);
                 // Remembered only after the login worked: a machine that merely
                 // answered at this address is not the user's host yet.
-                if self.target.pin.is_none()
-                    && let Some(offered) = lock(&seen).offered.take()
-                {
-                    self.keys.pin(&self.target.id, &offered);
+                for (host_id, offered) in lock(&seen).offered.drain(..) {
+                    self.keys.pin(&host_id, &offered);
                 }
                 stats.connects += 1;
                 stats.last_error = None;
+                stats.last_code = None;
                 stats.offered = None;
                 stats.last_used = Some(Instant::now());
-                let live = Arc::new(Live { handle, since: Instant::now() });
+                let live = Arc::new(Live { handle, _hops: hops, since: Instant::now() });
                 *slot = Some(live.clone());
                 *lock(&self.current) = Some(live.clone());
                 Ok(live)
@@ -357,6 +459,7 @@ impl Connection {
             Err(failure) => {
                 let message = format!("{} failed: {}", self.target.describe(), failure.message);
                 stats.last_error = Some(message.clone());
+                stats.last_code = Some(failure.code);
                 stats.offered = lock(&seen).mismatch.take();
                 Err(Failure::new(failure.code, message))
             }
@@ -416,6 +519,7 @@ impl Connection {
             idle_seconds: stats.last_used.map(|at| at.elapsed().as_secs()),
             connects: stats.connects,
             last_error: stats.last_error,
+            last_code: stats.last_code,
             offered: stats.offered,
             last_command: stats.last_command.map(|(text, at)| (text, at.elapsed().as_secs())),
             commands: stats.commands,
@@ -952,7 +1056,7 @@ impl Pool {
     pub fn connection(&self, target: Target) -> Arc<Connection> {
         let mut connections = lock(&self.connections);
         if let Some(existing) = connections.get(&target.id) {
-            let same_trust = existing.target.pin == target.pin || (existing.target.pin.is_none() && existing.is_connected());
+            let same_trust = existing.target.trusts_like(&target, existing.is_connected());
             if existing.target.same_as(&target) && existing.target.alias == target.alias && same_trust {
                 return existing.clone();
             }

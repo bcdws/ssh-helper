@@ -1,0 +1,218 @@
+import { type App, expect, open, test } from "nsh/test";
+import type { CoreState } from "./core/types";
+import { asks, PASSWORD } from "./test/core";
+
+const launch = (core: Partial<CoreState> = {}, more: object = {}): Promise<App> =>
+  open("./test/Harness.tsx", { platform: "windows", width: 960, height: 640, locale: "zh-CN", storage: { core: JSON.stringify(core) }, ...more });
+
+test("sets a master password and starts empty", async () => {
+  const app = await launch({ vault: "missing" });
+  await app.type("label:主密码", "short");
+  await app.press("role:button[开始使用]");
+  expect(app.shows("至少 8 个字符")).toBe(true);
+  await app.clear("label:主密码");
+  await app.type("label:主密码", PASSWORD);
+  await app.type("label:再输入一次", PASSWORD);
+  await app.press("role:button[开始使用]");
+  await app.waitFor("还没有主机");
+});
+
+test("unlocks with the right password only, and locks again", async () => {
+  const app = await launch({ vault: "locked" });
+  await app.type("label:主密码", "wrong password");
+  await app.press("role:button[解锁]");
+  await app.waitFor("主密码不正确");
+  await app.clear("label:主密码");
+  await app.type("label:主密码", PASSWORD);
+  await app.submit("label:主密码");
+  await app.waitFor("web-1");
+  await app.press("role:button[锁定]");
+  await app.waitFor("已锁定");
+  expect(app.shows("web-1")).toBe(false);
+});
+
+test("adds a host that logs in with a password through a jump host", async () => {
+  const app = await launch();
+  await app.press("role:button[添加…]");
+  await app.press("role:button[保存]");
+  expect(app.shows("请输入别名")).toBe(true);
+  await app.type("label:别名", "web-1");
+  await app.type("label:地址", "192.0.2.50");
+  await app.press("role:tab[密码]");
+  await app.type("label:登录密码", "secret");
+  await app.press("role:button[保存]");
+  await app.waitFor("已经有同名的主机");
+  await app.clear("label:别名");
+  await app.type("label:别名", "app-9");
+  await app.press("label:跳板机");
+  await app.press("role:option[bastion]");
+  await app.press("role:button[保存]");
+  await app.waitFor("app-9");
+  expect(app.shows("root@192.0.2.50:22 经 bastion")).toBe(true);
+});
+
+test("trusts a changed host key only after asking", async () => {
+  const app = await launch();
+  app.onDialog((dialog) => {
+    expect(dialog.title).toBe("信任 legacy 的新指纹？");
+    return "取消";
+  });
+  await app.press("role:button[信任新指纹…]");
+  expect(app.shows("role:button[信任新指纹…]")).toBe(true);
+  app.onDialog(() => "信任");
+  await app.press("role:button[信任新指纹…]");
+  await app.waitFor("role:button[信任新指纹…]", { state: "gone" });
+});
+
+test("imports the hosts chosen from the SSH config", async () => {
+  const app = await launch();
+  await app.press("role:button[导入…]");
+  await app.waitFor("role:button[导入 2 项]");
+  await app.press("lab");
+  await app.press("role:button[导入 1 项]");
+  await app.waitFor("已导入 1 台主机");
+  await app.press("role:button[导入…]");
+  await app.waitFor("text:/代码网站，只导入密钥/");
+  await app.press("github.com");
+  await app.press("role:button[导入 3 项]");
+  await app.waitFor("已导入 2 台主机、1 把代码网站的密钥");
+});
+
+test("asks for a private key's passphrase when it needs one", async () => {
+  const app = await launch();
+  await app.press("role:tab[密钥]");
+  await app.press("role:button[导入…]");
+  await app.type("label:私钥内容", "-----BEGIN OPENSSH PRIVATE KEY-----");
+  await app.type("label:名称", "laptop");
+  await app.press("role:dialog >> role:button[导入]");
+  await app.waitFor("这个私钥有口令，请输入");
+  await app.type("label:私钥口令", "p");
+  await app.press("role:dialog >> role:button[导入]");
+  await app.waitFor("laptop");
+});
+
+test("answers requests one at a time, and not by a second press meant for the first", async () => {
+  const app = await launch({ approvals: [asks.plain, asks.second] });
+  expect(app.shows("claude-code 要在 web-1 上执行命令")).toBe(true);
+  expect(app.enabled("role:button[允许]")).toBe(false);
+  await app.wait(700);
+  await app.press("role:button[允许]");
+  await app.waitFor("codex 要在 db-1 上执行命令");
+  expect(app.enabled("role:button[允许]")).toBe(false);
+  await app.wait(700);
+  await app.press("role:button[拒绝]");
+  await app.waitFor("role:button[允许]", { state: "gone" });
+});
+
+test("allows with the master password when the setting asks for it", async () => {
+  const app = await launch({ approvals: [asks.hidden], settings: { approval: "password", autoLockMinutes: 0 } });
+  expect(app.shows("text:/看不见/")).toBe(true);
+  await app.wait(700);
+  await app.press("role:button[允许]");
+  expect(app.shows("请输入主密码")).toBe(true);
+  await app.type("label:主密码", PASSWORD);
+  await app.press("role:button[允许]");
+  await app.waitFor("role:button[允许]", { state: "gone" });
+});
+
+test("not asking any more needs the master password", async () => {
+  const app = await launch();
+  await app.press("role:tab[设置]");
+  await app.press("label:AI 操作前");
+  await app.press("role:option[不询问]");
+  await app.waitFor("改为“不询问”");
+  await app.type("label:主密码", "nope nope");
+  await app.press("role:button[更改]");
+  await app.waitFor("主密码不正确");
+  await app.clear("label:主密码");
+  await app.type("label:主密码", PASSWORD);
+  await app.press("role:button[更改]");
+  await app.waitFor("text:/只有护栏会拦/");
+});
+
+test("shows the token only as dots, and copies it", async () => {
+  const app = await launch();
+  await app.press("role:tab[客户端]");
+  expect(app.texts().join("\n")).not.toContain("test-token");
+  await app.press("role:button[复制配置]");
+  await app.waitUntil(() => app.clipboard()?.includes("Bearer test-token") ?? false);
+  expect(app.clipboard()).toContain("http://127.0.0.1:7319/mcp");
+});
+
+test("a notice of the main window never covers a request's buttons", async () => {
+  const app = await launch({ approvals: [asks.plain] });
+  await app.press("role:button[测试] >> nth=0");
+  await app.waitFor("text:/连接正常/");
+  expect(app.count("text:/连接正常/")).toBe(1);
+  await app.wait(700);
+  await app.press("role:button[允许]");
+  await app.waitFor("role:button[允许]", { state: "gone" });
+});
+
+test("the main window comes back from the tray at its full size", async () => {
+  const app = await launch();
+  await app.window("main").pressClose();
+  expect(app.window("main").state()).toBe(null);
+  await app.reopen();
+  await app.waitFor("role:tab[主机]");
+  const { width, height } = app.window("main").state()!.contentBounds.size;
+  expect([width, height]).toEqual([960, 640]);
+});
+
+test("installs a git key only after showing the change and asking for the master password", async () => {
+  const app = await launch();
+  await app.press("role:tab[密钥]");
+  expect(app.shows("用于 github.com")).toBe(true);
+  await app.press("role:button[安装到本机…] >> nth=2");
+  await app.waitFor("text:/IdentityFile ~\\/.ssh\\/id_github/");
+  await app.clear("label:文件名");
+  await app.type("label:文件名", "taken");
+  await app.waitFor("text:/不会覆盖它/");
+  await app.clear("label:文件名");
+  await app.type("label:文件名", "id_git");
+  await app.waitFor("text:/IdentityFile ~\\/.ssh\\/id_git\\n/");
+  await app.press("label:位置");
+  await app.press("role:option[WSL Ubuntu]");
+  await app.press("role:button[安装]");
+  await app.waitFor("请输入主密码");
+  await app.type("label:主密码", "wrong password");
+  await app.press("role:button[安装]");
+  await app.waitFor("主密码不正确");
+  await app.clear("label:主密码");
+  await app.type("label:主密码", PASSWORD);
+  await app.press("role:button[安装]");
+  await app.waitFor("已安装到 WSL Ubuntu 的 ~/.ssh/id_git");
+});
+
+test("names the site of a key picked from a file", async () => {
+  const app = await launch();
+  await app.press("role:tab[密钥]");
+  await app.press("role:button[导入…]");
+  await app.press("role:button[选择文件…]");
+  expect(app.value("label:名称")).toBe("id_github");
+  expect(app.value("label:用于网站")).toBe("github.com");
+});
+
+test("restores a backup on a new computer", async () => {
+  const app = await launch({ vault: "missing" });
+  await app.press("role:button[从备份恢复…]");
+  await app.press("role:button[恢复]");
+  expect(app.shows("请选择备份文件")).toBe(true);
+  await app.press("role:button[选择文件…]");
+  await app.type("label:备份的主密码", "wrong password");
+  await app.press("role:button[恢复]");
+  await app.waitFor("主密码不正确");
+  await app.clear("label:备份的主密码");
+  await app.type("label:备份的主密码", PASSWORD);
+  await app.press("role:button[恢复]");
+  await app.waitFor("web-1");
+});
+
+test("exports a backup from the settings", async () => {
+  const app = await launch();
+  await app.press("role:tab[设置]");
+  await app.press("role:button[导出…]");
+  await app.waitFor("text:/已导出 SSH-Helper-\\d{8}\\.backup/");
+  await app.press("role:button[恢复…]");
+  expect(app.shows("text:/会被全部替换/")).toBe(true);
+});

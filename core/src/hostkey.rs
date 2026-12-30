@@ -40,8 +40,9 @@ fn name_matches(entry: &str, name: &str) -> bool {
 
 /// Every key `known_hosts` lists for `host:port`, as `type base64`.
 pub fn known_keys(text: &str, host: &str, port: u16) -> Vec<String> {
-    let bracketed = format!("[{host}]:{port}");
-    let names: Vec<&str> = if port == 22 { vec![host] } else { vec![&bracketed, host] };
+    // An entry without a port is about port 22: behind one address, another port
+    // is often another machine.
+    let name = if port == 22 { host.to_string() } else { format!("[{host}]:{port}") };
     text.lines()
         .map(str::trim)
         // `@cert-authority` and `@revoked` lines are not modeled.
@@ -49,7 +50,7 @@ pub fn known_keys(text: &str, host: &str, port: u16) -> Vec<String> {
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
             let (entry, kind, key) = (fields.next()?, fields.next()?, fields.next()?);
-            names.iter().any(|name| name_matches(entry, name)).then(|| format!("{kind} {key}"))
+            name_matches(entry, &name).then(|| format!("{kind} {key}"))
         })
         .collect()
 }
@@ -102,6 +103,7 @@ mod tests {
         assert_eq!(known_keys(&text, "192.0.2.5", 22), ["ssh-ed25519 AAA"]);
         assert_eq!(known_keys(&text, "192.0.2.6", 2222), ["ssh-rsa BBB"]);
         assert!(known_keys(&text, "192.0.2.6", 22).is_empty());
+        assert!(known_keys(&text, "192.0.2.5", 2222).is_empty(), "another port is another machine");
         assert_eq!(known_keys(&text, "192.0.2.7", 22), ["ssh-ed25519 CCC"]);
         assert_eq!(judge("a b", &[]), Verdict::Unknown);
         assert_eq!(judge("a b", &["a b".into()]), Verdict::Match);

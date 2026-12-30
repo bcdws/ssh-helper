@@ -2,11 +2,6 @@
 //! next. An agent that only sees "timed out" cannot tell a dead network from a
 //! bad key from its own client giving up.
 
-use crate::policy::Denial;
-use serde_json::{Value, json};
-
-pub const ERROR_META_KEY: &str = "ssh-helper/error";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Code {
     PolicyDenied,
@@ -51,14 +46,6 @@ impl Code {
         }
     }
 
-    /// The same call may succeed later, unchanged.
-    pub fn retryable(self) -> bool {
-        matches!(
-            self,
-            Code::ApprovalPending | Code::ConnectTimeout | Code::ClosedBeforeHandshake | Code::HostUnreachable | Code::TransportLost
-        )
-    }
-
     pub fn hint(self) -> String {
         match self {
             Code::PolicyDenied => "refused by the machine-destruction guard; do not rewrite it into an equivalent command — explain host, intent and impact, and let the user decide",
@@ -70,7 +57,7 @@ impl Code {
             Code::ConnectionRefused => "nothing accepts SSH on that host:port; check that sshd runs and the port configured in SSH Helper",
             Code::ClosedBeforeHandshake => "the host accepted TCP but closed it before the SSH handshake, so the command never ran and a retry is safe; if it keeps happening the host is likely throttling or banning this client (sshd MaxStartups, fail2ban, firewall) or something other than sshd owns that port — wait a minute, then tell the user",
             Code::HostUnreachable => "the host name does not resolve or the network has no route to it; check the address, DNS, VPN or proxy",
-            Code::AuthFailed => "the server rejected the key; the user has to check the key and the user name in SSH Helper — retrying will not help",
+            Code::AuthFailed => "the server rejected the login; the user has to check the user name and the key or password in SSH Helper — retrying will not help",
             Code::KeyUnusable => "the key configured for this host cannot be used; the user has to fix it in SSH Helper",
             Code::HostKeyMismatch => "the host key differs from the trusted one — possibly a reinstalled server, possibly a man-in-the-middle; the user has to review it in SSH Helper",
             Code::TransportLost => "the SSH connection dropped mid-call; the next call reconnects — check whether the command already ran before repeating it",
@@ -93,14 +80,13 @@ impl Code {
 pub struct Failure {
     pub code: Code,
     pub message: String,
-    pub denial: Option<Box<Denial>>,
 }
 
 pub type Result<T> = std::result::Result<T, Failure>;
 
 impl Failure {
     pub fn new(code: Code, message: impl Into<String>) -> Self {
-        Failure { code, message: message.into(), denial: None }
+        Failure { code, message: message.into() }
     }
 
     pub fn invalid(message: impl Into<String>) -> Self {
@@ -111,29 +97,9 @@ impl Failure {
         Failure::new(Code::Cancelled, "tool call aborted")
     }
 
-    pub fn denied(denial: Denial, message: String) -> Self {
-        Failure { code: Code::PolicyDenied, message, denial: Some(Box::new(denial)) }
-    }
-
     /// The text the agent reads.
     pub fn text(&self) -> String {
         format!("{}\n[error: {}] {}", self.message, self.code.as_str(), self.code.hint())
-    }
-
-    pub fn meta(&self) -> Value {
-        let mut meta = json!({
-            "failureCode": self.code.as_str(),
-            "hint": self.code.hint(),
-            "retryable": self.code.retryable(),
-        });
-        if let Some(denial) = &self.denial {
-            meta["rule"] = json!(denial.rule);
-            meta["title"] = json!(denial.title);
-            meta["reason"] = json!(denial.reason);
-            meta["suggestion"] = json!(denial.suggestion);
-            meta["matches"] = denial.matches.iter().map(|(rule, title)| json!({"rule": rule, "title": title})).collect();
-        }
-        json!({ ERROR_META_KEY: meta })
     }
 }
 

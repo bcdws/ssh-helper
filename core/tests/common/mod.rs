@@ -18,8 +18,15 @@ fn keygen(path: &Path) {
     assert!(status.success());
 }
 
+/// Below the ports the system hands out by itself: with many tests at once, one
+/// of those may be the near end of another connection a moment later.
 pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    loop {
+        let port = 20000 + (uuid::Uuid::new_v4().as_u128() % 12000) as u16;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 impl Sshd {
@@ -81,6 +88,7 @@ impl Sshd {
             auth: Auth::Key(Arc::new(ssh_core::keys::parse(&self.private_key(), None).unwrap())),
             pin: None,
             auth_id: "k1".into(),
+            jump: None,
         }
     }
 

@@ -1,0 +1,410 @@
+//! The whole way: an HTTP client, the user's answer, a real sshd.
+
+mod common;
+
+use common::{Sshd, free_port};
+use serde_json::{Value, json};
+use ssh_core::service::Service;
+use ssh_core::sshconfig::Home;
+use std::sync::Arc;
+use std::time::Duration;
+
+const PASSWORD: &str = "correct horse";
+
+struct App {
+    service: Arc<Service>,
+    dir: tempfile::TempDir,
+    url: String,
+    token: String,
+}
+
+impl App {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let port = free_port();
+        std::fs::write(dir.path().join("settings.json"), json!({ "port": port }).to_string()).unwrap();
+        let service = Service::new(dir.path().into(), None);
+        service.listen().await;
+        assert_eq!(service.state()["vault"], "missing");
+        service.handle("vault.create", json!({ "password": PASSWORD })).await.unwrap();
+        let token = service.handle("token.get", json!({})).await.unwrap()["token"].as_str().unwrap().to_string();
+        App { service, dir, url: format!("http://127.0.0.1:{port}/mcp"), token }
+    }
+
+    async fn ui(&self, method: &str, params: Value) -> Value {
+        self.service.handle(method, params).await.unwrap_or_else(|error| panic!("{method}: {error:?}"))
+    }
+
+    async fn refused(&self, method: &str, params: Value) -> String {
+        self.service.handle(method, params).await.unwrap_err().code
+    }
+
+    /// Save a host for `sshd`, reached with its own key.
+    async fn add_host(&self, sshd: &Sshd, alias: &str, hidden: bool) -> String {
+        let keys = self.service.state()["keys"].clone();
+        let key = match keys.as_array().and_then(|keys| keys.first()) {
+            Some(key) => key["id"].clone(),
+            None => self.ui("key.import", json!({ "name": "test", "text": sshd.private_key() })).await["id"].clone(),
+        };
+        let host = json!({
+            "alias": alias, "host": "127.0.0.1", "port": sshd.port, "user": Sshd::user(), "auth": "key", "keyId": key,
+            "remark": if hidden { "" } else { "test box" }, "hidden": hidden
+        });
+        self.ui("host.save", host).await["id"].as_str().unwrap().to_string()
+    }
+
+    async fn approvals(&self, count: usize) -> Vec<Value> {
+        for _ in 0..200 {
+            let shown = self.service.state()["approvals"].as_array().unwrap().clone();
+            if shown.len() == count {
+                return shown;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("expected {count} requests, got {}", self.service.state()["approvals"]);
+    }
+
+    async fn client(&self) -> Client {
+        self.client_named("test").await
+    }
+
+    async fn client_named(&self, name: &str) -> Client {
+        let mut client = Client { http: reqwest::Client::new(), url: self.url.clone(), token: self.token.clone(), session: None };
+        let params = json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": name, "version": "1" } });
+        let reply = client.post(json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": params })).await;
+        client.session = Some(reply.headers()["mcp-session-id"].to_str().unwrap().to_string());
+        let reply: Value = reply.json().await.unwrap();
+        assert_eq!(reply["result"]["protocolVersion"], "2025-06-18");
+        client
+    }
+}
+
+#[derive(Clone)]
+struct Client {
+    http: reqwest::Client,
+    url: String,
+    token: String,
+    session: Option<String>,
+}
+
+impl Client {
+    async fn post(&self, message: Value) -> reqwest::Response {
+        let mut request = self.http.post(&self.url).bearer_auth(&self.token).header("accept", "application/json, text/event-stream").json(&message);
+        if let Some(session) = &self.session {
+            request = request.header("mcp-session-id", session);
+        }
+        request.send().await.unwrap()
+    }
+
+    /// The text of a tool's result, and whether it is an error.
+    async fn call(&self, tool: &str, args: Value) -> (String, bool) {
+        let reply = self.post(json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": tool, "arguments": args } })).await;
+        assert_eq!(reply.headers()["content-type"], "text/event-stream");
+        let body = reply.text().await.unwrap();
+        let data = body.lines().filter_map(|line| line.strip_prefix("data: ")).next_back().unwrap_or_else(|| panic!("no answer in {body:?}"));
+        let answer: Value = serde_json::from_str(data).unwrap();
+        (answer["result"]["content"][0]["text"].as_str().unwrap().to_string(), answer["result"]["isError"] == true)
+    }
+
+    fn start(&self, tool: &'static str, args: Value) -> tokio::task::JoinHandle<(String, bool)> {
+        let client = self.clone();
+        tokio::spawn(async move { client.call(tool, args).await })
+    }
+}
+
+fn sshd() -> Option<Sshd> {
+    Sshd::start().or_else(|| {
+        eprintln!("skipped: no sshd on this machine");
+        None
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_local_client_with_the_token_gets_in() {
+    let app = App::new().await;
+    let http = reqwest::Client::new();
+    let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+    let send = |request: reqwest::RequestBuilder| async { request.json(&hello).send().await.unwrap().status().as_u16() };
+    assert_eq!(send(http.post(&app.url)).await, 401);
+    assert_eq!(send(http.post(&app.url).bearer_auth("wrong")).await, 401);
+    assert_eq!(send(http.post(&app.url).bearer_auth(&app.token).header("origin", "https://example.com")).await, 403);
+    assert_eq!(send(http.post(&app.url).bearer_auth(&app.token).header("host", "example.com")).await, 403);
+    assert_eq!(send(http.post(&app.url).bearer_auth(&app.token)).await, 200);
+    assert_eq!(http.get(&app.url).bearer_auth(&app.token).send().await.unwrap().status(), 405);
+
+    let client = app.client().await;
+    let listed: Value = client.post(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await.json().await.unwrap();
+    let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["ssh_hosts", "ssh_run", "ssh_transfer"]);
+    assert!(listed.to_string().len() < 3600, "the tool list is part of every conversation: {}", listed.to_string().len());
+    assert_eq!(client.post(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.status(), 202);
+
+    // The secrets are neither in the files nor in what the window is sent.
+    for file in ["settings.json", "vault.json"] {
+        assert!(!std::fs::read_to_string(app.dir.path().join(file)).unwrap().contains(&app.token));
+    }
+    assert!(!app.service.state().to_string().contains(&app.token));
+    // A new token ends the old sessions.
+    app.ui("token.reset", json!({})).await;
+    assert_eq!(client.post(json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).await.status(), 401);
+    // A file edited to let another token in is put right when the vault opens.
+    app.ui("vault.lock", json!({})).await;
+    let mut edited: Value = serde_json::from_slice(&std::fs::read(app.dir.path().join("settings.json")).unwrap()).unwrap();
+    edited["tokenHash"] = json!(ssh_core::mcp::hash_token("mine"));
+    std::fs::write(app.dir.path().join("settings.json"), edited.to_string()).unwrap();
+    let again = Service::new(app.dir.path().into(), None);
+    again.handle("vault.unlock", json!({ "password": PASSWORD })).await.unwrap();
+    assert!(!std::fs::read_to_string(app.dir.path().join("settings.json")).unwrap().contains(edited["tokenHash"].as_str().unwrap()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_runs_only_after_the_user_allows_it() {
+    let Some(sshd) = sshd() else { return };
+    let app = App::new().await;
+    app.add_host(&sshd, "box", false).await;
+    app.add_host(&sshd, "secret-box", true).await;
+    let client = app.client().await;
+
+    let (hosts, _) = client.call("ssh_hosts", json!({})).await;
+    assert!(hosts.contains("- box → ") && hosts.contains("note: test box") && !hosts.contains("secret-box"), "{hosts}");
+
+    let marker = app.dir.path().join("ran");
+    let command = format!("touch {}; echo done", marker.display());
+    let call = client.start("ssh_run", json!({ "host": "box", "command": command }));
+    let shown = app.approvals(1).await.remove(0);
+    assert_eq!((shown["alias"].as_str(), shown["text"].as_str(), shown["client"].as_str()), (Some("box"), Some(command.as_str()), Some("test")));
+    assert!(!marker.exists());
+    app.ui("approval.answer", json!({ "id": shown["id"], "approve": true })).await;
+    assert_eq!(call.await.unwrap(), ("[note] box: test box\ndone\n".into(), false));
+    assert!(marker.exists());
+
+    let call = client.start("ssh_run", json!({ "host": "box", "command": "echo no" }));
+    let shown = app.approvals(1).await.remove(0);
+    app.ui("approval.answer", json!({ "id": shown["id"], "approve": false })).await;
+    let (text, error) = call.await.unwrap();
+    assert!(error && text.contains("[error: user_denied]"), "{text}");
+
+    // Refused by the guard, or unknown: the user is not asked at all.
+    let (text, error) = client.call("ssh_run", json!({ "host": "box", "command": "rm -rf /etc" })).await;
+    assert!(error && text.contains("[error: policy_denied]"), "{text}");
+    let hidden = client.call("ssh_run", json!({ "host": "secret-box", "command": "id" })).await.0;
+    let unknown = client.call("ssh_run", json!({ "host": "secret-bax", "command": "id" })).await.0;
+    assert_eq!(hidden.replace("secret-box", "secret-bax"), unknown);
+
+    let states: Vec<String> = app.service.state()["activity"].as_array().unwrap().iter().map(|event| event["state"].as_str().unwrap().to_string()).collect();
+    assert_eq!(states, ["policy_denied", "user_denied", "ok"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locked_vault_asks_to_be_unlocked() {
+    let Some(sshd) = sshd() else { return };
+    let app = App::new().await;
+    app.add_host(&sshd, "box", false).await;
+    let host_state = app.service.state()["hosts"].clone();
+    assert!(!host_state.to_string().contains("PRIVATE KEY"));
+    app.ui("settings.save", json!({ "approval": "password" })).await;
+    let client = app.client().await;
+    app.ui("vault.lock", json!({})).await;
+    assert_eq!(app.service.state()["hosts"], json!([]));
+
+    let call = client.start("ssh_run", json!({ "host": "box", "command": "echo hi" }));
+    assert_eq!(app.approvals(1).await[0]["kind"], "unlock");
+    assert_eq!(app.refused("vault.unlock", json!({ "password": "wrong password" })).await, "bad_password");
+    app.ui("vault.unlock", json!({ "password": PASSWORD })).await;
+    let shown = loop {
+        let shown = app.approvals(1).await.remove(0);
+        if shown["kind"] == "operation" {
+            break shown;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let answer = |password: Value| json!({ "id": shown["id"], "approve": true, "password": password });
+    assert_eq!(app.refused("approval.answer", answer(Value::Null)).await, "need_password");
+    assert_eq!(app.refused("approval.answer", answer(json!("wrong password"))).await, "bad_password");
+    app.ui("approval.answer", answer(json!(PASSWORD))).await;
+    assert!(call.await.unwrap().0.ends_with("hi\n"));
+
+    // Asking less needs the master password; asking more does not.
+    assert_eq!(app.refused("settings.save", json!({ "approval": "off" })).await, "need_password");
+    app.ui("settings.save", json!({ "approval": "off", "password": PASSWORD })).await;
+    assert_eq!(client.call("ssh_run", json!({ "host": "box", "command": "echo free" })).await.0, "[note] box: test box\nfree\n");
+
+    // Locking refuses what waits.
+    app.ui("settings.save", json!({ "approval": "ask" })).await;
+    let call = client.start("ssh_run", json!({ "host": "box", "command": "echo hi" }));
+    app.approvals(1).await;
+    app.ui("vault.lock", json!({})).await;
+    assert!(call.await.unwrap().1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_files_and_background_work() {
+    let Some(sshd) = sshd() else { return };
+    let app = App::new().await;
+    app.add_host(&sshd, "box", false).await;
+    app.ui("settings.save", json!({ "approval": "off", "password": PASSWORD })).await;
+    let (client, other) = (app.client().await, app.client().await);
+    client.call("ssh_run", json!({ "host": "box", "command": "cd /usr", "session": "main" })).await;
+    let (text, _) = client.call("ssh_run", json!({ "host": "box", "command": "pwd", "session": "main" })).await;
+    assert_eq!(text, "[note] box: test box\n/usr\n[session main: /usr]");
+    assert!(!other.call("ssh_run", json!({ "host": "box", "command": "pwd", "session": "main" })).await.0.contains("/usr\n"));
+    // The guard knows the session's directory.
+    assert!(client.call("ssh_run", json!({ "host": "box", "command": "rm -rf bin", "session": "main" })).await.0.contains("policy_denied"));
+
+    let (text, error) = client.call("ssh_run", json!({ "host": "box", "command": "echo out; echo oops >&2; exit 3" })).await;
+    assert_eq!((text.as_str(), error), ("[note] box: test box\nout\n[stderr]\noops\n[exit code 3]", false));
+    let (text, _) = client.call("ssh_run", json!({ "host": "box", "command": "sleep 0.1", "background": true })).await;
+    assert!(text.contains("[started] pid="), "{text}");
+
+    let (local, remote) = (app.dir.path().parent().unwrap().join(format!("{}.txt", free_port())), sshd.dir.path().join("deep/file.txt"));
+    std::fs::write(&local, "hello").unwrap();
+    let args = |direction: &str, local: &std::path::Path| json!({ "direction": direction, "host": "box", "localPath": local, "remotePath": remote });
+    let (text, error) = client.call("ssh_transfer", args("upload", &local)).await;
+    assert!(!error && text.contains("uploaded 5 bytes"), "{text}");
+    assert_eq!(std::fs::read_to_string(&remote).unwrap(), "hello");
+    std::fs::remove_file(&local).unwrap();
+    let own = client.call("ssh_transfer", args("download", &app.dir.path().join("vault.json"))).await;
+    assert!(own.1 && own.0.contains("[error: local_path]"), "{}", own.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_gives_up_takes_its_request_along() {
+    let Some(sshd) = sshd() else { return };
+    let app = App::new().await;
+    app.add_host(&sshd, "box", false).await;
+    let client = app.client().await;
+    // The connection breaks while the user is still thinking.
+    let call = client.start("ssh_run", json!({ "host": "box", "command": "echo a" }));
+    app.approvals(1).await;
+    call.abort();
+    app.approvals(0).await;
+    // The client says so.
+    let call = client.start("ssh_run", json!({ "host": "box", "command": "echo b" }));
+    app.approvals(1).await;
+    client.post(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 7 } })).await;
+    app.approvals(0).await;
+    call.abort();
+    // The session ends.
+    let _call = client.start("ssh_run", json!({ "host": "box", "command": "echo c" }));
+    app.approvals(1).await;
+    let ended = client.http.delete(&client.url).bearer_auth(&client.token).header("mcp-session-id", client.session.as_deref().unwrap()).send().await.unwrap();
+    assert_eq!(ended.status(), 204);
+    app.approvals(0).await;
+    assert_eq!(client.post(json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).await.status(), 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hosts_and_keys_are_checked() {
+    let app = App::new().await;
+    let host = |alias: &str, extra: Value| {
+        let mut host = json!({ "alias": alias, "host": "192.0.2.1", "port": 22, "user": "root", "auth": "agent" });
+        host.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        host
+    };
+    let first = app.ui("host.save", host("a", json!({}))).await["id"].clone();
+    assert_eq!(app.refused("host.save", host("A", json!({}))).await, "alias");
+    assert_eq!(app.refused("host.save", host("b c", json!({}))).await, "alias");
+    assert_eq!(app.refused("host.save", host("b", json!({ "auth": "key" }))).await, "key");
+    assert_eq!(app.refused("host.save", host("b", json!({ "auth": "password" }))).await, "password");
+    let second = app.ui("host.save", host("b", json!({ "auth": "password", "password": "hunter22", "jumpId": first }))).await["id"].clone();
+    assert!(!app.service.state().to_string().contains("hunter22"));
+    // An edit without a password keeps the saved one.
+    app.ui("host.save", host("b2", json!({ "id": second, "auth": "password", "jumpId": first }))).await;
+    assert_eq!(app.refused("host.save", host("a", json!({ "id": first, "jumpId": second }))).await, "jump");
+    assert_eq!(app.refused("host.delete", json!({ "id": first })).await, "in_use");
+    app.ui("host.delete", json!({ "id": second })).await;
+    app.ui("host.delete", json!({ "id": first })).await;
+
+    let key = app.ui("key.generate", json!({ "name": "k" })).await["id"].clone();
+    let user = app.ui("host.save", host("c", json!({ "auth": "key", "keyId": key }))).await["id"].clone();
+    assert_eq!(app.refused("key.delete", json!({ "id": key })).await, "in_use");
+    app.ui("host.delete", json!({ "id": user })).await;
+    app.ui("key.delete", json!({ "id": key })).await;
+    assert_eq!(app.refused("key.import", json!({ "name": "x", "text": "nonsense" })).await, "key_unreadable");
+    assert_eq!(app.refused("server.port", json!({ "port": 80 })).await, "port");
+}
+
+/// A key for a git server goes from one computer to the next: found in the SSH
+/// config, saved in a backup, restored elsewhere, and put back in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_brings_a_git_key_to_another_computer() {
+    let home = |dir: &tempfile::TempDir| Home { source: "here".into(), dir: dir.path().into(), root: None, distro: None, user: "me".into() };
+    let old = App::new().await;
+    let made = old.ui("key.generate", json!({ "name": "seed" })).await["id"].clone();
+    let private = old.service.core.vault.read(|contents| contents.keys[0].private_key.to_string()).unwrap();
+    old.ui("key.delete", json!({ "id": made })).await;
+
+    let old_home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(old_home.path().join(".ssh")).unwrap();
+    std::fs::write(old_home.path().join(".ssh/github_key"), &private).unwrap();
+    std::fs::write(old_home.path().join(".ssh/config"), "Host github.com\n HostName ssh.github.com\n Port 443\n User git\n IdentityFile ~/.ssh/github_key\nHost web\n HostName 192.0.2.1\n").unwrap();
+    *old.service.homes.lock().unwrap() = Some(vec![home(&old_home)]);
+    let found = old.ui("import.scan", json!({})).await;
+    assert_eq!((&found[0]["site"], &found[1]["site"]), (&json!(true), &json!(false)));
+    let done = old.ui("import.apply", json!({ "items": [0, 1] })).await;
+    assert_eq!((&done["added"], &done["keys"]), (&json!(1), &json!(1)));
+    let key = old.service.state()["keys"][0].clone();
+    assert_eq!((&key["file"], &key["sites"]), (&json!("github_key"), &json!(["github.com"])));
+
+    let backup = old.dir.path().join("mine.backup");
+    old.ui("backup.save", json!({ "path": backup })).await;
+    let saved = std::fs::read_to_string(&backup).unwrap();
+    assert!(!saved.contains("github") && !saved.contains("PRIVATE KEY"));
+
+    // The next computer, already set up with another password.
+    let new = App::new().await;
+    new.ui("vault.changePassword", json!({ "current": PASSWORD, "next": "another password" })).await;
+    assert_eq!(new.refused("backup.restore", json!({ "path": new.dir.path().join("settings.json"), "password": PASSWORD })).await, "not_backup");
+    assert_eq!(new.refused("backup.restore", json!({ "path": backup, "password": "wrong password" })).await, "bad_password");
+    assert!(new.service.state()["hosts"].as_array().unwrap().is_empty());
+    let kept = new.ui("backup.restore", json!({ "path": backup, "password": PASSWORD })).await["kept"].as_str().unwrap().to_string();
+    assert!(new.dir.path().join(kept).exists(), "what was there before is kept");
+    let state = new.service.state();
+    assert_eq!((&state["vault"], &state["hosts"][0]["alias"]), (&json!("open"), &json!("web")));
+    // Clients set up with the old computer's token get in here.
+    assert_eq!(new.ui("token.get", json!({})).await["token"], old.token);
+    let moved = Client { http: reqwest::Client::new(), url: new.url.clone(), token: old.token.clone(), session: None };
+    assert_eq!(moved.post(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await.status(), 200);
+
+    let new_home = tempfile::tempdir().unwrap();
+    *new.service.homes.lock().unwrap() = Some(vec![home(&new_home)]);
+    let order = |more: Value| {
+        let mut order = json!({ "id": key["id"], "place": 0, "file": "github_key", "sites": "github.com" });
+        order.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        order
+    };
+    assert_eq!(new.refused("key.plan", order(json!({}))).await, "place");
+    assert_eq!(new.ui("key.places", json!({})).await[0]["source"], "here");
+    for file in ["", "config", "../x", "a b", ".x", "k.pub", "a/b", "a\\b"] {
+        assert_eq!(new.refused("key.plan", order(json!({ "file": file }))).await, "file", "{file}");
+    }
+    assert_eq!(new.refused("key.plan", order(json!({ "sites": "*" }))).await, "sites");
+    let plan = new.ui("key.plan", order(json!({}))).await;
+    assert!(!plan.to_string().contains("PRIVATE KEY"));
+    let config = plan["config"].as_str().unwrap();
+    assert!(config.contains("Host github.com\n    HostName ssh.github.com\n    Port 443\n"));
+    assert_eq!(new.refused("key.install", order(json!({ "config": config }))).await, "need_password");
+    assert_eq!(new.refused("key.install", order(json!({ "config": config, "password": "wrong password" }))).await, "bad_password");
+    assert!(!new_home.path().join(".ssh").exists());
+    new.ui("key.install", order(json!({ "config": config, "password": PASSWORD }))).await;
+    assert_eq!(std::fs::read_to_string(new_home.path().join(".ssh/github_key")).unwrap().trim(), private.trim());
+    assert_eq!(new.ui("key.plan", order(json!({}))).await, json!({ "installed": true, "config": "", "kept": [] }));
+
+    // OpenSSH itself reads the result.
+    let ssh = new_home.path().join(".ssh");
+    let shown = std::process::Command::new("ssh").arg("-F").arg(ssh.join("config")).args(["-G", "github.com"]).output();
+    if let Ok(shown) = shown {
+        let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
+        assert!(shown.contains("hostname ssh.github.com\n") && shown.contains("port 443\n") && shown.contains("user git\n"), "{shown}");
+        let public = std::process::Command::new("ssh-keygen").args(["-y", "-f"]).arg(ssh.join("github_key")).output().unwrap();
+        assert!(public.status.success(), "{}", String::from_utf8_lossy(&public.stderr));
+    }
+
+    // A vault that cannot be read is replaced by a backup too.
+    let broken = tempfile::tempdir().unwrap();
+    std::fs::write(broken.path().join("vault.json"), "{").unwrap();
+    let service = Service::new(broken.path().into(), None);
+    assert_eq!(service.state()["vault"], "corrupt");
+    service.handle("backup.restore", json!({ "path": backup, "password": PASSWORD })).await.unwrap();
+    assert_eq!(service.state()["vault"], "open");
+}

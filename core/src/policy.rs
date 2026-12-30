@@ -1154,13 +1154,6 @@ pub fn evaluate(command: &str, shell: &Shell) -> Option<Denial> {
     })
 }
 
-pub const HINTS: &str = "\
-唯一门禁：会让整台机器报废的操作。包括删除或通配删除 /、系统目录树根和启动/登录必需的目录（/etc、/usr/bin、/usr/lib、/boot、/etc/ssh、/var/lib/dpkg 等）；删除或覆写账户文件、fstab、核心程序与 C 库；格式化/分区/抹除磁盘、dd 或写块设备；递归 chmod/chown 这些目录；强制卸载必需软件包。
-应用配置（/etc/<app>/、/usr/local/）、业务目录（/srv、/home、/opt、/var/www、/data）、写 /proc/sys、追加写和 sed -i 改配置都不在门禁内；先备份，再按明确路径操作。
-删除目标里的变量按空值判断：变量可能为空时，在同一条命令里赋值或写成 ${VAR:?}。相对路径按 session 的当前目录和命令里的 cd 解析。
-查日志用 journalctl --since/--until + -n、tail -n、grep -m、sed -n 等有界写法；数字只是示例，按日志密度和问题时间窗调整，不要把某个固定值当边界。
-被拒后不要换一种等价写法重试（例如把 /dev/tcp 探测换成 python 或 nc）。换写法只是绕过检查，不改结果；直接说明要做什么、对哪台机器、预期影响，由人决定。";
-
 /// Whether an upload target is one of the unrecoverable destinations. Config
 /// files under `/etc` (fstab included) stay writable.
 pub fn protected_write_path(path: &str) -> Option<Denial> {
@@ -1211,7 +1204,6 @@ pub fn format_denial(denial: &Denial, alias: &str) -> String {
     }
     lines.push(format!("原因: {}", denial.reason));
     lines.push(format!("建议: {}", denial.suggestion));
-    lines.push("规则全表与合规写法: 调用 ssh_hosts 查看 [policy] 提示".into());
     lines.join("\n")
 }
 

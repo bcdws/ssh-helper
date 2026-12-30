@@ -1,0 +1,165 @@
+// Stands in for ssh-core in UI tests: the same messages, no SSH and no vault.
+import type { Connect } from "../core/link";
+import type { Activity, Approval, CoreState, Host, Key } from "../core/types";
+
+export const PASSWORD = "correct horse";
+
+const HOST: Host = {
+  id: "h1", alias: "web-1", host: "192.0.2.10", port: 22, user: "deploy", auth: "key", keyId: "k1", jumpId: null,
+  remark: "生产环境，改配置前先备份", hidden: false, hostKey: "SHA256:known", hasPassword: false,
+  state: "ready", running: 1, error: null, offered: null,
+};
+const KEY: Key = {
+  id: "k1", name: "deploy", type: "ssh-ed25519", fingerprint: "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8",
+  publicKey: "ssh-ed25519 AAAA deploy", createdAt: 0, usedBy: ["web-1", "db-1"], file: null, sites: [],
+};
+const ask = (id: number, more: Partial<Approval> = {}): Approval => ({
+  id, at: 0, waiting: true, kind: "operation", client: "claude-code", alias: "web-1", tool: "ssh_run",
+  text: "cd /srv/app && git pull --ff-only && docker compose up -d --build", note: "", suspicious: false, ...more,
+});
+const event = (id: number, more: Partial<Activity>): Activity => ({
+  id, at: 1_760_000_000_000 + id * 61_000, client: "claude-code", alias: "web-1", tool: "ssh_run", text: "uptime",
+  state: "ok", detail: "", durationMs: 84, ...more,
+});
+
+export const sample = (): CoreState => ({
+  vault: "open",
+  server: { port: 7319, running: true, error: null, clients: ["claude-code", "codex"] },
+  approvals: [],
+  hosts: [
+    HOST,
+    { ...HOST, id: "bastion", alias: "bastion", host: "192.0.2.1", auth: "agent", keyId: null, remark: "", hidden: true, state: "idle", running: 0 },
+    { ...HOST, id: "h2", alias: "db-1", host: "192.0.2.21", port: 2222, jumpId: "bastion", remark: "", state: "down", running: 0,
+      error: "登录被拒绝，请检查用户名和密钥或密码" },
+    { ...HOST, id: "h3", alias: "legacy", host: "192.0.2.77", user: "root", auth: "password", keyId: null, hasPassword: true, remark: "", state: "down", running: 0,
+      error: "主机指纹与已信任的不一致",
+      offered: { alias: "legacy", fingerprint: "SHA256:9pTz1mCq4Yv0dQm3S2oWb7uKf5xLrNeHj8GaVtUwEiA", expected: ["SHA256:Zk3nWq8sR1yHc6TgP0vXb4LmJ7dFuEaKiOeV2wQxNtY"] } },
+  ],
+  keys: [KEY, { ...KEY, id: "k2", name: "ops-2024", type: "ssh-rsa", usedBy: [] },
+    { ...KEY, id: "k3", name: "github", usedBy: [], file: "id_github", sites: ["github.com"] }],
+  settings: { approval: "ask", autoLockMinutes: 0 },
+  activity: [
+    event(6, { state: "running", text: "docker compose logs --tail 200 api", durationMs: null }),
+    event(5, { state: "waiting", text: "systemctl restart nginx", durationMs: null }),
+    event(4, { state: "policy_denied", text: "rm -rf / --no-preserve-root", durationMs: null }),
+    event(3, { state: "failed", text: "journalctl -u api -n 50 | grep ERROR", detail: "退出码 1", durationMs: 1840 }),
+    event(2, { tool: "ssh_transfer", text: "上传 D:\\build\\app.tar.gz → /srv/app/app.tar.gz", detail: "12.4 MB", alias: "db-1", durationMs: 5210 }),
+    event(1, {}),
+  ],
+});
+
+/** A core that starts as `initial`, over `sample`. */
+export function fakeCore(initial: Partial<CoreState>): Connect {
+  return (events) => {
+    let state: CoreState = { ...sample(), ...initial };
+    let next = 100;
+    const installed = new Set<string>();
+    const plan = ({ place, file, sites }: { place: number; file: string; sites: string }) => {
+      const done = installed.has(`${place}/${file}`);
+      const names = sites.split(/\s+/).filter((name) => name && !done);
+      return {
+        installed: done,
+        config: names.filter((name) => name !== "gitee.com").map((name) => `Host ${name}\n    User git\n    IdentityFile ~/.ssh/${file}\n    IdentitiesOnly yes\n`).join("\n"),
+        kept: names.filter((name) => name === "gitee.com"),
+      };
+    };
+    const tell = (message: unknown) => events.line(JSON.stringify(message));
+    const change = (part: Partial<CoreState>) => {
+      state = { ...state, ...part };
+      tell({ event: "state", data: state.vault === "open" ? state : { ...state, hosts: [], keys: [], settings: null, activity: [] } });
+    };
+    const fail = (code: string, message: string) => {
+      throw { code, message };
+    };
+    const check = (password: unknown) => {
+      if (!password) fail("need_password", "请输入主密码");
+      if (password !== PASSWORD) fail("bad_password", "主密码不正确");
+    };
+    // biome-ignore lint: the fake reads whatever the test sent
+    const handle = (method: string, params: any): unknown => {
+      const host = (id: string, part: Partial<Host>) => change({ hosts: state.hosts.map((one) => (one.id === id ? { ...one, ...part } : one)) });
+      switch (method) {
+        case "vault.create":
+          return change({ vault: "open", hosts: [], keys: [], activity: [] });
+        case "vault.unlock":
+          check(params.password);
+          return change({ vault: "open", approvals: state.approvals.filter((entry) => entry.kind !== "unlock") });
+        case "vault.lock":
+          return change({ vault: "locked", approvals: [] });
+        case "vault.changePassword":
+          return check(params.current);
+        case "host.save": {
+          const { password, ...rest } = params;
+          if (state.hosts.some((one) => one.alias === rest.alias && one.id !== rest.id)) fail("alias_taken", "已经有同名的主机");
+          if (rest.id) return host(rest.id, { ...rest, hasPassword: !!password });
+          return change({ hosts: [...state.hosts, { ...HOST, ...rest, id: String(++next), hasPassword: !!password, state: "idle", running: 0 }] });
+        }
+        case "host.delete":
+          return change({ hosts: state.hosts.filter((one) => one.id !== params.id) });
+        case "host.test":
+          host(params.id, { state: "ready", error: null });
+          return { ms: 42 };
+        case "host.trust":
+          return host(params.id, { state: "idle", error: null, offered: null, hostKey: params.fingerprint });
+        case "key.import":
+          if (!params.passphrase) fail("key_needs_passphrase", "这个私钥有口令，请输入");
+          return change({ keys: [...state.keys, { ...KEY, id: String(++next), name: params.name, usedBy: [] }] });
+        case "key.generate":
+          return change({ keys: [...state.keys, { ...KEY, id: String(++next), name: params.name, usedBy: [] }] });
+        case "import.scan":
+          return [
+            { index: 0, source: "Windows", alias: "web-1", host: "192.0.2.10", port: 22, user: "deploy", jump: null, site: false, exists: true },
+            { index: 1, source: "Windows", alias: "staging", host: "192.0.2.30", port: 22, user: "deploy", jump: null, site: false, exists: false },
+            { index: 2, source: "WSL Ubuntu", alias: "lab", host: "192.0.2.40", port: 2200, user: "root", jump: "staging", site: false, exists: false },
+            { index: 3, source: "WSL Ubuntu", alias: "github.com", host: "github.com", port: 22, user: "git", jump: null, site: true, exists: false },
+          ];
+        case "import.apply":
+          return { added: params.items.filter((index: number) => index < 3).length, keys: params.items.filter((index: number) => index === 3).length, warnings: [] };
+        case "key.places":
+          return [{ index: 0, source: "Windows" }, { index: 1, source: "WSL Ubuntu" }];
+        case "key.plan":
+          if (params.file === "taken") fail("file", "这里已经有不同的 taken，不会覆盖它，请换一个文件名");
+          return plan(params);
+        case "key.install":
+          check(params.password);
+          if (params.config !== plan(params).config) fail("changed", "SSH 配置刚刚变了，请再确认一次");
+          installed.add(`${params.place}/${params.file}`);
+          return {};
+        case "backup.save":
+          return {};
+        case "backup.restore":
+          check(params.password);
+          return (change({ ...sample() }), { kept: state.vault === "missing" ? null : "vault.old.json" });
+        case "approval.answer":
+          if (params.approve && state.settings?.approval === "password") check(params.password);
+          return change({ approvals: state.approvals.filter((entry) => entry.id !== params.id) });
+        case "activity.clear":
+          return change({ activity: [] });
+        case "settings.save":
+          if (params.approval === "off") check(params.password);
+          return change({ settings: { approval: params.approval ?? state.settings!.approval, autoLockMinutes: params.autoLockMinutes ?? state.settings!.autoLockMinutes } });
+        case "token.get":
+          return { token: "test-token" };
+      }
+      return {};
+    };
+    change({});
+    return {
+      send(line) {
+        const { id, method, params } = JSON.parse(line);
+        setTimeout(() => {
+          try {
+            tell({ id, result: handle(method, params) ?? {} });
+          } catch (error) {
+            tell({ id, error });
+          }
+        }, 10);
+      },
+      close: () => events.exit(),
+    };
+  };
+}
+
+export const asks = { plain: ask(1), second: ask(2, { client: "codex", alias: "db-1", text: "systemctl status postgresql" }),
+  hidden: ask(3, { text: "echo ok ⟨U+202E⟩gpj.exe", suspicious: true, note: "后台运行" }),
+  unlock: ask(4, { kind: "unlock", alias: "", text: "", tool: "ssh_hosts" }) };
