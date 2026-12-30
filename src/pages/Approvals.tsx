@@ -23,8 +23,6 @@ export function Request(props: { entry: Approval }) {
   const arriving = createMotion({ enter: { keyframes: { opacity: [0, 1], translateY: [8, 0] }, duration: 220, easing: "easeOut" } });
   const guarded = () => settings()?.approval === "password";
 
-  /** The setting makes the longer answer the usual one. */
-  const lasting = () => settings()?.approval === "once";
   const time = () => span(settings()?.grantMinutes ?? 10);
 
   const answer = async (approve: boolean, remember = false) => {
@@ -89,11 +87,11 @@ export function Request(props: { entry: Approval }) {
           <Button onPress={() => answer(false)} disabled={!settled()}>
             拒绝
           </Button>
-          <Button variant="outline" onPress={() => answer(true, !lasting())} disabled={!settled()}>
-            {lasting() ? "只允许这次" : `${time()}内都允许`}
+          <Button onPress={() => answer(true, true)} disabled={!settled()}>
+            {`${time()}内都允许`}
           </Button>
-          <Button variant="primary" onPress={() => answer(true, lasting())} disabled={!settled()} loading={busy()}>
-            {lasting() ? `允许，${time()}内不再问` : "允许"}
+          <Button variant="primary" onPress={() => answer(true)} disabled={!settled()} loading={busy()}>
+            允许这次
           </Button>
         </View>
       </If>

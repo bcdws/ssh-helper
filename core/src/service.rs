@@ -124,7 +124,8 @@ struct InstallForm {
     /// The addition to the SSH config the user saw.
     #[serde(default)]
     config: String,
-    password: Option<Zeroizing<String>>,
+    #[serde(flatten)]
+    proof: Proof,
 }
 
 #[derive(Deserialize)]
@@ -152,8 +153,9 @@ struct PasswordForm {
     password: Zeroizing<String>,
 }
 
-/// The master password, or the PIN where that is enough.
-#[derive(Deserialize)]
+/// The master password, or the PIN: enough for all but a backup and another
+/// master password.
+#[derive(Default, Deserialize)]
 struct Proof {
     password: Option<Zeroizing<String>>,
     pin: Option<Zeroizing<String>>,
@@ -486,11 +488,18 @@ impl Service {
             "vault.setPin" => {
                 #[derive(Deserialize)]
                 struct Form {
-                    password: Zeroizing<String>,
+                    password: Option<Zeroizing<String>>,
+                    /// The PIN there is, in place of the password.
+                    current: Option<Zeroizing<String>>,
                     pin: Zeroizing<String>,
                 }
                 let form: Form = parse(params)?;
-                blocking(move || core.vault.set_pin(&form.password, &form.pin)).await?;
+                blocking(move || match (&form.current, &form.password) {
+                    (Some(current), _) => core.vault.change_pin(current, &form.pin),
+                    (None, Some(password)) => core.vault.set_pin(password, &form.pin),
+                    (None, None) => Err(VaultError::BadPassword),
+                })
+                .await?;
             }
             "vault.clearPin" => core.vault.clear_pin()?,
             "host.save" => return self.save_host(parse(params)?),
@@ -518,6 +527,21 @@ impl Service {
                 return Ok(json!({ "ms": took.as_millis() as u64 }));
             }
             "host.disconnect" => core.pool.close(&parse::<Id>(params)?.id),
+            "host.hide" => {
+                #[derive(Deserialize)]
+                struct Form {
+                    id: String,
+                    hidden: bool,
+                }
+                let Form { id, hidden } = parse(params)?;
+                core.vault.update(|contents| {
+                    let host = contents.hosts.iter_mut().find(|host| host.id == id).ok_or_else(|| wrong("missing", "这台主机已经不存在"))?;
+                    host.hidden = hidden;
+                    Ok::<(), UiError>(())
+                })?;
+                // Shown again later, it is asked about again.
+                core.approvals.revoke(&id);
+            }
             "host.trust" => {
                 #[derive(Deserialize)]
                 struct Form {
@@ -622,7 +646,7 @@ impl Service {
             }
             "key.install" => {
                 let mut form: InstallForm = parse(params)?;
-                self.verify(form.password.take()).await?;
+                self.verify(std::mem::take(&mut form.proof)).await?;
                 let service = self.clone();
                 blocking(move || {
                     let sites = service.with_order(&form, |home, order| {
@@ -926,21 +950,18 @@ impl Service {
         let form: Form = parse(params)?;
         let settings = self.core.vault.read(|contents| contents.settings.clone());
         if form.approve && settings.as_ref().map_err(|error| *error)?.approval == ApprovalMode::Password {
-            match form.proof.pin {
-                Some(pin) => {
-                    let core = self.core.clone();
-                    blocking(move || core.vault.verify_pin(&pin)).await?;
-                }
-                None => self.verify(form.proof.password).await?,
-            }
+            self.verify(form.proof).await?;
         }
         let grant = settings.ok().filter(|_| form.remember).map(|settings| Duration::from_secs(u64::from(settings.grant_minutes) * 60));
         if self.core.approvals.answer(form.id, form.approve, grant) { Ok(json!({})) } else { Err(wrong("gone", "这个请求已经取消")) }
     }
 
-    async fn verify(&self, password: Option<Zeroizing<String>>) -> Result<()> {
-        let password = password.filter(|password| !password.is_empty()).ok_or_else(|| wrong("need_password", "请输入主密码"))?;
+    async fn verify(&self, proof: Proof) -> Result<()> {
         let core = self.core.clone();
+        if let Some(pin) = proof.pin {
+            return Ok(blocking(move || core.vault.verify_pin(&pin)).await?);
+        }
+        let password = proof.password.filter(|password| !password.is_empty()).ok_or_else(|| wrong("need_password", "请输入主密码"))?;
         Ok(blocking(move || core.vault.verify(&password)).await?)
     }
 
@@ -951,14 +972,14 @@ impl Service {
             approval: Option<ApprovalMode>,
             grant_minutes: Option<u32>,
             auto_lock_minutes: Option<u32>,
-            password: Option<Zeroizing<String>>,
+            #[serde(flatten)]
+            proof: Proof,
         }
         let form: Form = parse(params)?;
         let strictness = |mode: ApprovalMode| match mode {
             ApprovalMode::Off => 0,
-            ApprovalMode::Once => 1,
-            ApprovalMode::Ask => 2,
-            ApprovalMode::Password => 3,
+            ApprovalMode::Ask => 1,
+            ApprovalMode::Password => 2,
         };
         if form.grant_minutes.is_some_and(|minutes| !(1..=GRANT_MAX).contains(&minutes)) {
             return Err(wrong("invalid", "请求格式不正确"));
@@ -966,7 +987,7 @@ impl Service {
         let current = self.core.vault.read(|contents| contents.settings.clone())?;
         let looser = form.approval.is_some_and(|mode| strictness(mode) < strictness(current.approval));
         if looser || form.grant_minutes.is_some_and(|minutes| minutes > current.grant_minutes) {
-            self.verify(form.password).await?;
+            self.verify(form.proof).await?;
         }
         self.core.vault.update(|contents| {
             if let Some(mode) = form.approval {

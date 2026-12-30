@@ -20,7 +20,8 @@ function ChangedKey(props: { id: string; offered: NonNullable<Host["offered"]> }
     const { alias, fingerprint } = props.offered;
     const sure = await confirm({
       title: `信任 ${alias} 的新指纹？`,
-      description: `只有在你知道服务器重装过或换过密钥时才这样做，否则可能有人在冒充它。\n\n${fingerprint}`,
+      description: "只有在你知道服务器重装过或换过密钥时才这样做，否则可能有人在冒充它。",
+      code: fingerprint,
       action: "信任",
     });
     if (sure) await call("host.trust", { id: props.id, fingerprint });
@@ -32,7 +33,7 @@ function ChangedKey(props: { id: string; offered: NonNullable<Host["offered"]> }
         <Text class="font-mono text-xs text-muted-foreground select-text">{`已信任 ${props.offered.expected.join("，") || "—"}`}</Text>
         <Text class="font-mono text-xs text-foreground select-text">{`现在是 ${props.offered.fingerprint}`}</Text>
       </View>
-      <Button size="sm" variant="outline" class="self-start" onPress={trust.start} loading={trust.busy()}>
+      <Button size="sm" class="self-start" onPress={trust.start} loading={trust.busy()}>
         信任新指纹…
       </Button>
     </Notice>
@@ -48,6 +49,7 @@ function HostRow(props: { host: Host; onEdit: () => void }) {
   });
   const { id } = props.host;
   const removing = signal(false);
+  const hide = action(() => call("host.hide", { id, hidden: !props.host.hidden }));
   const disconnect = action(() => call("host.disconnect", { id: props.host.id }));
   return (
     <View class="gap-3 border-t border-border px-4 py-3 first:border-t-0">
@@ -77,9 +79,14 @@ function HostRow(props: { host: Host; onEdit: () => void }) {
             <Text class="text-xs text-destructive">{props.host.error}</Text>
           </If>
         </View>
-        <Button size="sm" variant="outline" onPress={test.start} loading={test.busy()}>
+        <Button size="sm" onPress={test.start} loading={test.busy()}>
           测试
         </Button>
+        <IconButton
+          icon={props.host.hidden ? "eyeOff" : "eye"}
+          label={props.host.hidden ? `让 AI 看到 ${props.host.alias}` : `对 AI 隐藏 ${props.host.alias}`}
+          onPress={hide.start}
+        />
         <IconButton icon="pencil" label={`编辑 ${props.host.alias}`} onPress={props.onEdit} />
         <MoreMenu
           label={`${props.host.alias} 的更多操作`}
@@ -112,7 +119,7 @@ export function Hosts() {
       <Button icon="download" onPress={() => importing.set(true)}>
         导入…
       </Button>
-      <Button icon="plus" variant={hosts().length ? "secondary" : "primary"} onPress={add}>
+      <Button icon="plus" variant="primary" onPress={add}>
         添加…
       </Button>
     </>

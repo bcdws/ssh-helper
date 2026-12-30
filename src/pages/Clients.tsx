@@ -49,7 +49,7 @@ export function Clients() {
       <If when={server()?.error}>
         <Notice tone="destructive">
           <Text class="text-sm text-foreground">{`服务没有运行：${server()?.error}`}</Text>
-          <Button size="sm" variant="outline" class="self-start" onPress={retry.start} loading={retry.busy()}>
+          <Button size="sm" class="self-start" onPress={retry.start} loading={retry.busy()}>
             重试
           </Button>
         </Notice>
@@ -85,7 +85,7 @@ export function Clients() {
       </Section>
       <Card>
         <Row title="访问令牌" help="怀疑泄露时更换">
-          <Button size="sm" variant="outline" onPress={reset.start} loading={reset.busy()}>
+          <Button size="sm" onPress={reset.start} loading={reset.busy()}>
             更换…
           </Button>
         </Row>

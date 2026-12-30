@@ -1,6 +1,7 @@
 import type { JSX } from "nsh";
-import { Scroll, Text, View } from "nsh";
-import { AlertDialog, Dialog as Base } from "nsh/base";
+import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { Dialog as Base } from "nsh/base";
+import { Button } from "./Button";
 
 export function Dialog(props: {
   open: boolean;
@@ -38,15 +39,54 @@ export function Dialog(props: {
   );
 }
 
-/** Asks before something that cannot be undone. */
-export async function confirm(options: { title: string; description: string; action: string }): Promise<boolean> {
-  const { action } = await AlertDialog.show({
-    title: options.title,
-    description: options.description,
-    actions: [
-      { id: "cancel", label: "取消", role: "cancel" },
-      { id: "yes", label: options.action, role: "destructive" },
-    ],
+interface Question {
+  title: string;
+  description: string;
+  /** To be compared character by character. */
+  code?: string;
+  action: string;
+}
+const asked = signal<(Question & { answer: (yes: boolean) => void }) | null>(null);
+
+/** Asks before something that cannot be undone. Shown by `Confirmer`. */
+export function confirm(question: Question): Promise<boolean> {
+  asked()?.answer(false);
+  return new Promise((resolve) => {
+    asked.set({
+      ...question,
+      answer(yes) {
+        asked.set(null);
+        resolve(yes);
+      },
+    });
   });
-  return action === "yes";
+}
+
+/** Where `confirm` asks. Going away, by locking or closing the window, is a no. */
+export function Confirmer() {
+  cleanup(() => asked()?.answer(false));
+  return (
+    <If when={asked()}>
+      {(question) => (
+        <Dialog
+          open
+          onClose={() => question().answer(false)}
+          title={question().title}
+          description={question().description}
+          footer={
+            <>
+              <Button onPress={() => question().answer(false)}>取消</Button>
+              <Button variant="destructive" onPress={() => question().answer(true)}>
+                {question().action}
+              </Button>
+            </>
+          }
+        >
+          <If when={question().code}>
+            <Text class="font-mono text-xs text-foreground select-text">{question().code}</Text>
+          </If>
+        </Dialog>
+      )}
+    </If>
+  );
 }

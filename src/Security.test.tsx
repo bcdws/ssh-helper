@@ -56,46 +56,79 @@ test("a PIN that was wrong too often gives way to the master password", async ()
   await app.waitFor("web-1");
 });
 
+test("a PIN confirms what the master password did, but for a backup and another password", async () => {
+  const app = await launch(WITH_PIN);
+  await app.press("role:tab[设置]");
+  await app.press("label:AI 操作前");
+  await app.press("role:option[不询问]");
+  await app.waitFor("改为“不询问”");
+  await app.press("role:dialog >> role:button[更改]");
+  await app.waitFor("请输入 PIN");
+  await app.type("label:PIN，6 位数字", "000000");
+  await app.press("role:dialog >> role:button[更改]");
+  await app.waitFor("PIN 不正确，还可以试 4 次");
+  await app.type("label:PIN，6 位数字", PIN);
+  await app.press("role:dialog >> role:button[更改]");
+  await app.waitFor("text:/只有护栏会拦/");
+
+  await app.press("role:button[更改…] >> nth=1");
+  await app.type("label:当前 PIN，6 位数字", PIN);
+  await app.type("label:新 PIN，6 位数字", "135790");
+  await app.type("label:再输入一次，6 位数字", "135790");
+  await app.press("role:dialog >> role:button[更改]");
+  await app.waitFor("PIN 已更改");
+
+  await app.press("role:button[更改…] >> nth=0");
+  await app.waitFor("label:当前主密码");
+  await app.press("role:dialog >> role:button[取消]");
+  await app.press("role:button[导出…]");
+  await app.waitFor("role:dialog >> label:主密码");
+  expect(app.shows("role:button[改用 PIN]")).toBe(false);
+  await app.press("role:dialog >> role:button[取消]");
+
+  await app.press("role:tab[密钥]");
+  await app.press("role:button[安装到本机…] >> nth=2");
+  await app.waitFor("text:/IdentityFile ~\\/.ssh\\/id_github/");
+  await app.type("label:PIN，6 位数字", PIN);
+  await app.press("role:button[安装]");
+  await app.waitFor("已安装到 Windows 的 ~/.ssh/id_github");
+});
+
 test("allows with the PIN, or with the master password instead", async () => {
   const app = await launch({ approvals: [asks.plain, asks.second], ...WITH_PIN, ...settings({ approval: "password" }) });
   await app.wait(700);
-  await app.press("role:button[允许]");
+  await app.press("role:button[允许这次]");
   expect(app.shows("请输入 PIN")).toBe(true);
   await app.type("label:PIN，6 位数字", PIN);
   // Typing it allows nothing by itself: there is more than one way to say yes.
   expect(app.shows("claude-code 要在 web-1 上执行命令")).toBe(true);
-  await app.press("role:button[允许]");
+  await app.press("role:button[允许这次]");
   await app.waitFor("codex 要在 db-1 上执行命令");
   await app.wait(700);
   await app.press("role:button[改用主密码]");
   await app.type("label:主密码", PASSWORD);
-  await app.press("role:button[允许]");
-  await app.waitFor("role:button[允许]", { state: "gone" });
+  await app.press("role:button[允许这次]");
+  await app.waitFor("role:button[允许这次]", { state: "gone" });
 });
 
 test("asks once for what follows, as long as the setting says", async () => {
   const again = { ...asks.plain, id: 9, text: "uptime" };
   const app = await launch({ approvals: [asks.plain, again, asks.second] });
   await app.press("role:tab[设置]");
-  await app.press("label:AI 操作前");
-  await app.press("role:option[询问一次]");
-  await app.waitFor("改为“询问一次”");
-  await app.type("label:主密码", PASSWORD);
-  await app.press("role:button[更改]");
-  await app.waitFor("text:/同一台主机上 10 分钟内不再问/");
+  await app.waitFor("弹窗问你，可以只允许这次，或 10 分钟内都允许");
   await app.press("label:不再询问的时长");
   await app.press("role:option[4 小时]");
   await app.waitFor("改为“4 小时”");
   await app.type("label:主密码", PASSWORD);
   await app.press("role:button[更改]");
-  await app.waitFor("role:button[允许，4 小时内不再问]");
+  await app.waitFor("role:button[4 小时内都允许]");
   // The buttons answer only after a moment.
   await app.wait(700);
-  await app.press("role:button[允许，4 小时内不再问]");
+  await app.press("role:button[4 小时内都允许]");
   await app.waitFor("codex 要在 db-1 上执行命令");
   await app.wait(700);
-  await app.press("role:button[只允许这次]");
-  await app.waitFor("role:button[只允许这次]", { state: "gone" });
+  await app.press("role:button[允许这次]");
+  await app.waitFor("role:button[允许这次]", { state: "gone" });
 });
 
 test("exports with two keys, copied together", async () => {

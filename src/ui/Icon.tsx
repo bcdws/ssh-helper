@@ -12,19 +12,21 @@ import key from "./icons/key-round.svg";
 import install from "./icons/monitor-down.svg";
 import loader from "./icons/loader-circle.svg";
 import lock from "./icons/lock.svg";
+import moon from "./icons/moon.svg";
 import pencil from "./icons/pencil.svg";
 import plug from "./icons/plug.svg";
 import plus from "./icons/plus.svg";
 import server from "./icons/server.svg";
 import settings from "./icons/settings.svg";
 import shield from "./icons/shield-check.svg";
+import sun from "./icons/sun.svg";
 import trash from "./icons/trash-2.svg";
 import warning from "./icons/triangle-alert.svg";
 import x from "./icons/x.svg";
 
 const ICONS = {
   activity, check, chevronDown, copy, download, ellipsis, eye, eyeOff, install, key, loader,
-  lock, pencil, plug, plus, server, settings, shield, trash, warning, x,
+  lock, moon, pencil, plug, plus, server, settings, shield, sun, trash, warning, x,
 };
 
 export type IconName = keyof typeof ICONS;

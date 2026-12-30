@@ -8,43 +8,41 @@ import { Button, Card, Dialog, Field, notify, Page, Row, Section, Select, Switch
 import { action } from "../ui/action";
 import { BackupSection } from "./Backup";
 import { PinRow } from "./Pin";
+import { createProof, ProofField } from "./Proof";
 
 const approvals = (): { value: ApprovalMode; title: string }[] => [
-  { value: "ask", title: "每次询问" },
-  { value: "once", title: "询问一次" },
-  { value: "password", title: pinDigits() ? "每次输入 PIN" : "每次输入主密码" },
+  { value: "ask", title: "询问" },
+  { value: "password", title: pinDigits() ? "询问并输入 PIN" : "询问并输入主密码" },
   { value: "off", title: "不询问" },
 ];
 const approvalHelp = (mode: ApprovalMode, minutes: number) =>
   ({
-    ask: "AI 每次操作前都弹窗，点一下才执行",
-    once: `允许一次后，同一个 AI 会话在同一台主机上 ${span(minutes)}内不再问`,
-    password: `弹窗里要输入${pinDigits() ? " PIN 或" : ""}主密码才能允许`,
+    ask: `弹窗问你，可以只允许这次，或 ${span(minutes)}内都允许`,
+    password: `同样弹窗问你，但要输入${pinDigits() ? " PIN 或" : ""}主密码才能允许`,
     off: "AI 可以直接操作所有没隐藏的主机，只有护栏会拦",
   })[mode];
+const grantHelp = (minutes: number) => `弹窗里选“${span(minutes)}内都允许”后，同一个 AI 会话在同一台主机上不再问`;
 const LOCK = [0, 15, 60, 240, 720].map((minutes) => ({ value: String(minutes), title: minutes === 0 ? "从不" : span(minutes) }));
 const GRANT = [5, 10, 30, 60, 120, 240, 480].map((minutes) => ({ value: String(minutes), title: span(minutes) }));
 
 type Change = { approval?: ApprovalMode; grantMinutes?: number };
 
-/** Being asked less often takes the master password first. */
+/** Being asked less often takes the master password or the PIN first. */
 function Loosen(props: { change: Change; onClose: () => void }) {
   const { approval, grantMinutes } = props.change;
   const minutes = grantMinutes ?? settings()?.grantMinutes ?? 10;
-  const password = signal("");
-  const error = signal<string | null>(null);
-  const refused = signal(0);
+  const proof = createProof();
   const busy = signal(false);
   const save = async () => {
     if (busy()) return;
-    if (!password()) return error.set("请输入主密码");
+    const given = proof.read();
+    if (!given) return;
     busy.set(true);
     try {
-      await call("settings.save", { ...props.change, password: password() });
+      await call("settings.save", { ...props.change, ...given });
       props.onClose();
     } catch (failure) {
-      error.set(reason(failure));
-      if (codeOf(failure) === "bad_password") refused.update((times) => times + 1);
+      proof.refuse(failure);
     } finally {
       busy.set(false);
     }
@@ -54,7 +52,7 @@ function Loosen(props: { change: Change; onClose: () => void }) {
       open
       onClose={props.onClose}
       title={`改为“${approval ? approvals().find((option) => option.value === approval)?.title : span(minutes)}”`}
-      description={approvalHelp(approval ?? "once", minutes)}
+      description={approval ? approvalHelp(approval, minutes) : grantHelp(minutes)}
       footer={
         <>
           <Button onPress={props.onClose}>取消</Button>
@@ -64,7 +62,7 @@ function Loosen(props: { change: Change; onClose: () => void }) {
         </>
       }
     >
-      <Field label="主密码" masked autoFocus value={password()} onChange={password.set} error={error()} refused={refused()} onSubmit={save} />
+      <ProofField proof={proof} autoFocus onSubmit={save} />
     </Dialog>
   );
 }
@@ -124,7 +122,7 @@ function PortRow() {
   return (
     <Row title="端口" help="改了之后，要更新客户端里的地址" error={server()?.error}>
       <If when={changed()}>
-        <Button size="sm" variant="outline" onPress={save.start} loading={save.busy()}>
+        <Button size="sm" onPress={save.start} loading={save.busy()}>
           应用
         </Button>
       </If>
@@ -150,11 +148,11 @@ function UpdateRows() {
     <>
       <Row title={updater.version() ? `版本 ${updater.version()}` : "开发版本"} help={help()}>
         <If when={update()} else={
-          <Button size="sm" variant="outline" onPress={look.start} loading={look.busy()}>
+          <Button size="sm" onPress={look.start} loading={look.busy()}>
             检查更新
           </Button>
         }>
-          <Button size="sm" variant="outline" onPress={() => updateShown.set(true)}>
+          <Button size="sm" onPress={() => updateShown.set(true)}>
             更新…
           </Button>
         </If>
@@ -196,7 +194,7 @@ export function Settings() {
               <Select bare class="w-44" label="AI 操作前" options={approvals()} value={mode()} onChange={(value) => save({ approval: value as ApprovalMode })} />
             </Row>
             <If when={mode() !== "off"}>
-              <Row title="不再询问的时长" help={mode() === "once" ? "从允许的那一刻算起，锁定后作废" : `审批窗口里“${span(minutes())}内都允许”用的时间`}>
+              <Row title="不再询问的时长" help={`${grantHelp(minutes())}，锁定后作废`}>
                 <Select
                   bare
                   class="w-44"
@@ -211,7 +209,7 @@ export function Settings() {
               <Select bare class="w-44" label="自动锁定" options={LOCK} value={String(settings()?.autoLockMinutes ?? 0)} onChange={autoLock.start} />
             </Row>
             <Row title="主密码">
-              <Button size="sm" variant="outline" onPress={() => changing.set(true)}>
+              <Button size="sm" onPress={() => changing.set(true)}>
                 更改…
               </Button>
             </Row>

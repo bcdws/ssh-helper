@@ -25,7 +25,7 @@ export function MoreMenu(props: { label: string; actions: readonly Action[] }) {
           accessibilityLabel={props.label}
           class={`size-7 items-center justify-center rounded-(--radius) hover:bg-accent active:bg-accent-active aria-expanded:bg-accent ${press} ${focusRing}`}
         >
-          <Icon name="ellipsis" tone="muted" />
+          <Icon name="ellipsis" />
         </View>
       }
     >

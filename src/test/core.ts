@@ -94,7 +94,7 @@ export function fakeCore(initial: Partial<CoreState>): Connect {
         case "vault.create":
           return change({ vault: "open", hosts: [], keys: [], activity: [] });
         case "vault.setPin":
-          check(params.password);
+          prove({ password: params.password, pin: params.current });
           return change({ pinDigits: params.pin.length, pinSet: true });
         case "vault.clearPin":
           return change({ pinDigits: null, pinSet: false });
@@ -127,6 +127,8 @@ export function fakeCore(initial: Partial<CoreState>): Connect {
         case "host.test":
           host(params.id, { state: "ready", error: null });
           return { ms: 42 };
+        case "host.hide":
+          return host(params.id, { hidden: params.hidden });
         case "host.trust":
           return host(params.id, { state: "idle", error: null, offered: null, hostKey: params.fingerprint });
         case "key.import":
@@ -150,7 +152,7 @@ export function fakeCore(initial: Partial<CoreState>): Connect {
           if (params.file === "taken") fail("file", "这里已经有不同的 taken，不会覆盖它，请换一个文件名");
           return plan(params);
         case "key.install":
-          check(params.password);
+          prove(params);
           if (params.config !== plan(params).config) fail("changed", "SSH 配置刚刚变了，请再确认一次");
           installed.add(`${params.place}/${params.file}`);
           return {};
@@ -174,7 +176,7 @@ export function fakeCore(initial: Partial<CoreState>): Connect {
         case "activity.clear":
           return change({ activity: [] });
         case "settings.save":
-          if (["off", "once"].includes(params.approval) || params.grantMinutes > state.settings!.grantMinutes) check(params.password);
+          if (params.approval === "off" || params.grantMinutes > state.settings!.grantMinutes) prove(params);
           return change({ settings: { approval: params.approval ?? state.settings!.approval, grantMinutes: params.grantMinutes ?? state.settings!.grantMinutes,
             autoLockMinutes: params.autoLockMinutes ?? state.settings!.autoLockMinutes } });
         case "token.get":
@@ -183,6 +185,7 @@ export function fakeCore(initial: Partial<CoreState>): Connect {
       return {};
     };
     change({});
+    if (state.settings?.autoLockMinutes) setTimeout(() => change({ vault: "locked", approvals: [] }), state.settings.autoLockMinutes * 60_000);
     return {
       send(line) {
         const { id, method, params } = JSON.parse(line);

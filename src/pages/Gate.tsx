@@ -3,7 +3,7 @@ import type { JSX } from "nsh";
 import { signal, Text, View } from "nsh";
 import { TitleBar } from "nsh/base";
 import { call, coreFault, coreState, reason, restart, vault } from "../core/store";
-import { Button, Field, Icon, Spinner } from "../ui";
+import { Button, Field, Icon, SchemeButton, Spinner } from "../ui";
 import { installing } from "../core/updates";
 import { Restore } from "./Backup";
 import { createProof, ProofField } from "./Proof";
@@ -102,7 +102,11 @@ function Setup() {
 export function Gate() {
   return (
     <View class="flex-1 bg-background">
-      <TitleBar class="h-12" />
+      <TitleBar class="h-12">
+        <View class="flex-1 flex-row items-center justify-end pr-2">
+          <SchemeButton />
+        </View>
+      </TitleBar>
       <View class="flex-1 items-center justify-center pb-12">
         <If when={installing()}>
           <Panel title="正在更新" help="完成后会自动重新打开。">

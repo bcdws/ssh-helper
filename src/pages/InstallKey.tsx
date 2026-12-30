@@ -1,8 +1,9 @@
-// Puts a saved key into a `~/.ssh`, for git: shows what will be written, then asks for the master password.
+// Puts a saved key into a `~/.ssh`, for git: shows what will be written, then asks for the master password or the PIN.
 import { effect, signal, Text, View } from "nsh";
 import { call, codeOf, reason } from "../core/store";
 import type { InstallPlan, Key } from "../core/types";
 import { Button, Code, Dialog, Field, Notice, notify, Select } from "../ui";
+import { createProof, ProofField } from "./Proof";
 
 export function InstallKey(props: { item: Key; onClose: () => void }) {
   const places = signal<{ value: string; title: string }[]>([]);
@@ -11,8 +12,7 @@ export function InstallKey(props: { item: Key; onClose: () => void }) {
   const sites = signal(props.item.sites.join(" "));
   const plan = signal<InstallPlan | null>(null);
   const failure = signal<{ code: string; message: string } | null>(null);
-  const password = signal("");
-  const refused = signal(0);
+  const proof = createProof();
   const busy = signal(false);
   const fail = (error: unknown) => failure.set({ code: codeOf(error), message: reason(error) });
   const failed = (...codes: string[]) => {
@@ -51,17 +51,18 @@ export function InstallKey(props: { item: Key; onClose: () => void }) {
   const install = async () => {
     const agreed = plan();
     if (busy() || !agreed || done()) return;
-    if (!password()) return failure.set({ code: "need_password", message: "请输入主密码" });
+    const given = proof.read();
+    if (!given) return;
     busy.set(true);
     try {
-      await call("key.install", { ...order(), config: agreed.config, password: password() });
+      await call("key.install", { ...order(), config: agreed.config, ...given });
       const where = places().find((option) => option.value === place())?.title;
       props.onClose();
       notify("ok", `已安装到 ${where} 的 ~/.ssh/${file().trim()}`);
     } catch (error) {
       if (codeOf(error) === "changed") await look();
-      if (codeOf(error) === "bad_password") refused.update((times) => times + 1);
-      fail(error);
+      if (["bad_password", "bad_pin", "pin_off"].includes(codeOf(error))) proof.refuse(error);
+      else fail(error);
     } finally {
       busy.set(false);
     }
@@ -108,15 +109,7 @@ export function InstallKey(props: { item: Key; onClose: () => void }) {
         </Notice>
       </If>
       <If when={done()} else={
-        <Field
-          label="主密码"
-          masked
-          value={password()}
-          onChange={password.set}
-          error={failed("need_password", "bad_password")}
-          refused={refused()}
-          onSubmit={install}
-        />
+        <ProofField proof={proof} onSubmit={install} />
       }>
         <Text class="text-sm text-muted-foreground">这把密钥已经在那里了，不用再安装。</Text>
       </If>

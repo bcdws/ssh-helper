@@ -45,6 +45,8 @@ export function createProof() {
 
 export function ProofField(props: {
   proof: ReturnType<typeof createProof>;
+  /** What the PIN is called, next to another one. */
+  pinLabel?: string;
   autoFocus?: boolean;
   onSubmit: () => void;
   /** The PIN's last digit submits. */
@@ -67,7 +69,7 @@ export function ProofField(props: {
       }>
         {(length) => (
           <Digits
-            label="PIN"
+            label={props.pinLabel ?? "PIN"}
             length={length()}
             autoFocus={props.autoFocus}
             value={proof.text()}

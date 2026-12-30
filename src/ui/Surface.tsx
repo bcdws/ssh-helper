@@ -2,15 +2,21 @@
 import type { JSX } from "nsh";
 import { cleanup, Clipboard, createMotion, Scroll, signal, Text, View } from "nsh";
 import { TitleBar } from "nsh/base";
+import { isDark, switchScheme } from "../core/scheme";
 import { IconButton } from "./Button";
 import { Icon, type IconName, type Tone } from "./Icon";
+
+/** The last thing in a window's top row: a moon while it is light, a sun while it is dark. */
+export function SchemeButton() {
+  return <IconButton icon={isDark() ? "sun" : "moon"} label={isDark() ? "切换到浅色" : "切换到深色"} onPress={() => void switchScheme()} />;
+}
 
 /** A page: its title and actions in the window's top row, its content scrolling under them. */
 export function Page(props: { title: string; detail?: string; actions?: JSX.Element; children: JSX.Element }) {
   return (
     <View class="min-h-0 flex-1">
       <TitleBar class="h-12">
-        <View class="min-w-0 flex-1 flex-row items-center gap-3 px-6">
+        <View class="min-w-0 flex-1 flex-row items-center gap-3 pr-2 pl-6">
           <View class="min-w-0 flex-1 flex-row items-baseline gap-2">
             <Text role="header" class="text-lg font-semibold text-foreground">
               {props.title}
@@ -20,6 +26,7 @@ export function Page(props: { title: string; detail?: string; actions?: JSX.Elem
             </If>
           </View>
           <View class="flex-row gap-2">{props.actions}</View>
+          <SchemeButton />
         </View>
       </TitleBar>
       <Scroll class="min-h-0 flex-1" contentClass="gap-6 px-6 pt-3 pb-6" fadingEdgeLength={{ start: 12 }}>
@@ -128,7 +135,7 @@ export function CopyButton(props: { label: string; text: () => string | Promise<
     clearTimeout(timer);
     timer = setTimeout(() => copied.set(false), 2000);
   };
-  const tone = (): Tone => (copied() ? "success" : "muted");
+  const tone = (): Tone => (copied() ? "success" : "default");
   return (
     <View style={pop.style}>
       <IconButton icon={copied() ? "check" : "copy"} label={copied() ? "已复制" : props.label} tone={tone()} onPress={copy} />

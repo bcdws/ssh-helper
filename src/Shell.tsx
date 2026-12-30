@@ -10,7 +10,7 @@ import { Hosts } from "./pages/Hosts";
 import { Keys } from "./pages/Keys";
 import { Settings } from "./pages/Settings";
 import { Update } from "./pages/Update";
-import { Button, Dot, Icon, type IconName } from "./ui";
+import { Button, Confirmer, Dot, Icon, type IconName } from "./ui";
 import { action } from "./ui/action";
 import { focusRing } from "./ui/tokens";
 
@@ -70,7 +70,7 @@ function Sidebar() {
         </View>
         <If when={update()}>
           {(next) => (
-            <Button icon="download" variant="outline" onPress={() => updateShown.set(true)}>
+            <Button icon="download" onPress={() => updateShown.set(true)}>
               {`更新到 ${next().version}…`}
             </Button>
           )}
@@ -94,6 +94,7 @@ export function Shell() {
         })()}
       </View>
       {updateShown() && update() ? <Update /> : null}
+      <Confirmer />
     </View>
   );
 }

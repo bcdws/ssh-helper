@@ -234,6 +234,11 @@ impl Approvals {
         lock(&self.inner).grants.clear();
     }
 
+    /// What was allowed on one host ends.
+    pub fn revoke(&self, host_id: &str) {
+        lock(&self.inner).grants.retain(|(_, host), _| host != host_id);
+    }
+
     /// A client session ended: nothing of it comes back.
     pub fn forget(&self, caller: &str) {
         let mut inner = lock(&self.inner);

@@ -4,19 +4,19 @@ import { Icon, type IconName, type Tone } from "./Icon";
 import { Spinner } from "./Spinner";
 import { focusRing, press } from "./tokens";
 
-type Variant = "primary" | "secondary" | "outline" | "ghost" | "destructive";
+/** `primary`: what the page or dialog is for, one at a time. `secondary`: everything else.
+ * `destructive`: confirms a deletion. `ghost`: a way out beside a stronger one. */
+type Variant = "primary" | "secondary" | "ghost" | "destructive";
 
 const SURFACE: Record<Variant, string> = {
   primary: "bg-primary hover:bg-primary-hover active:bg-primary-active",
-  secondary: "bg-secondary hover:bg-accent-active active:bg-accent-active",
-  outline: "border border-input hover:bg-accent active:bg-accent-active",
+  secondary: "border border-input bg-secondary hover:bg-accent active:bg-accent-active",
   ghost: "hover:bg-accent active:bg-accent-active aria-expanded:bg-accent",
   destructive: "bg-destructive hover:bg-destructive-hover active:bg-destructive-hover",
 };
 const LABEL: Record<Variant, string> = {
   primary: "text-primary-foreground",
   secondary: "text-secondary-foreground",
-  outline: "text-foreground",
   ghost: "text-foreground",
   destructive: "text-destructive-foreground",
 };
@@ -79,7 +79,7 @@ export function IconButton(props: {
         </Tooltip>
       }
     >
-      <Icon name={props.icon} tone={props.tone ?? "muted"} />
+      <Icon name={props.icon} tone={props.tone ?? "default"} />
     </Base>
   );
 }

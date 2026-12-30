@@ -53,15 +53,50 @@ test("adds a host that logs in with a password through a jump host", async () =>
 
 test("trusts a changed host key only after asking", async () => {
   const app = await launch();
-  app.onDialog((dialog) => {
-    expect(dialog.title).toBe("信任 legacy 的新指纹？");
-    return "取消";
-  });
   await app.press("role:button[信任新指纹…]");
+  await app.waitFor("信任 legacy 的新指纹？");
+  expect(app.shows("text:/可能有人在冒充它/")).toBe(true);
+  await app.press("role:dialog >> role:button[取消]");
+  await app.waitFor("信任 legacy 的新指纹？", { state: "gone" });
   expect(app.shows("role:button[信任新指纹…]")).toBe(true);
-  app.onDialog(() => "信任");
   await app.press("role:button[信任新指纹…]");
+  await app.press("role:dialog >> role:button[信任]");
   await app.waitFor("role:button[信任新指纹…]", { state: "gone" });
+});
+
+test("a question ends when the vault locks, and does not come back", async () => {
+  const app = await launch({ settings: { approval: "ask", grantMinutes: 10, autoLockMinutes: 0.02 } });
+  await app.press("role:button[信任新指纹…]");
+  await app.waitFor("信任 legacy 的新指纹？");
+  await app.waitFor("已锁定");
+  await app.type("label:主密码", PASSWORD);
+  await app.press("role:button[解锁]");
+  await app.waitFor("role:button[信任新指纹…]");
+  expect(app.shows("信任 legacy 的新指纹？")).toBe(false);
+});
+
+test("switches between light and dark, and follows the system until then", async () => {
+  const app = await launch();
+  await app.setColorScheme("dark");
+  await app.waitFor("role:button[切换到浅色]");
+  await app.press("role:button[切换到浅色]");
+  await app.waitFor("role:button[切换到深色]");
+  // Chosen: the system no longer matters.
+  await app.setColorScheme("light");
+  await app.setColorScheme("dark");
+  expect(app.shows("role:button[切换到深色]")).toBe(true);
+  // Back at the system's, it does again.
+  await app.press("role:button[切换到深色]");
+  await app.waitFor("role:button[切换到浅色]");
+  await app.setColorScheme("light");
+  await app.waitFor("role:button[切换到深色]");
+});
+
+test("opens in the scheme chosen before, locked or not", async () => {
+  const app = await launch({ vault: "locked" }, { storage: { core: JSON.stringify({ vault: "locked" }), colorScheme: "dark" } });
+  await app.waitFor("role:button[切换到浅色]");
+  await app.press("role:button[切换到浅色]");
+  await app.waitFor("role:button[切换到深色]");
 });
 
 test("imports the hosts chosen from the SSH config", async () => {
@@ -77,6 +112,18 @@ test("imports the hosts chosen from the SSH config", async () => {
   await app.press("github.com");
   await app.press("role:button[导入 3 项]");
   await app.waitFor("已导入 2 台主机、1 把代码网站的密钥");
+});
+
+test("hides a host from the AI and shows it again, from the list", async () => {
+  const app = await launch();
+  expect(app.shows("role:button[让 AI 看到 bastion]")).toBe(true);
+  await app.press("role:button[对 AI 隐藏 web-1]");
+  await app.waitFor("role:button[让 AI 看到 web-1]");
+  await app.press("role:button[让 AI 看到 bastion]");
+  await app.waitFor("role:button[对 AI 隐藏 bastion]");
+  expect(app.texts().filter((text) => text === "对 AI 隐藏").length).toBe(1);
+  await app.press("role:button[让 AI 看到 web-1]");
+  await app.waitFor("text:对 AI 隐藏", { state: "gone" });
 });
 
 test("deletes a host, and its key's files here only when ticked", async () => {
@@ -135,25 +182,25 @@ test("asks for a private key's passphrase when it needs one", async () => {
 test("answers requests one at a time, and not by a second press meant for the first", async () => {
   const app = await launch({ approvals: [asks.plain, asks.second] });
   expect(app.shows("claude-code 要在 web-1 上执行命令")).toBe(true);
-  expect(app.enabled("role:button[允许]")).toBe(false);
+  expect(app.enabled("role:button[允许这次]")).toBe(false);
   await app.wait(700);
-  await app.press("role:button[允许]");
+  await app.press("role:button[允许这次]");
   await app.waitFor("codex 要在 db-1 上执行命令");
-  expect(app.enabled("role:button[允许]")).toBe(false);
+  expect(app.enabled("role:button[允许这次]")).toBe(false);
   await app.wait(700);
   await app.press("role:button[拒绝]");
-  await app.waitFor("role:button[允许]", { state: "gone" });
+  await app.waitFor("role:button[允许这次]", { state: "gone" });
 });
 
 test("allows with the master password when the setting asks for it", async () => {
   const app = await launch({ approvals: [asks.hidden], settings: { approval: "password", grantMinutes: 10, autoLockMinutes: 0 } });
   expect(app.shows("text:/看不见/")).toBe(true);
   await app.wait(700);
-  await app.press("role:button[允许]");
+  await app.press("role:button[允许这次]");
   expect(app.shows("请输入主密码")).toBe(true);
   await app.type("label:主密码", PASSWORD);
-  await app.press("role:button[允许]");
-  await app.waitFor("role:button[允许]", { state: "gone" });
+  await app.press("role:button[允许这次]");
+  await app.waitFor("role:button[允许这次]", { state: "gone" });
 });
 
 test("not asking any more needs the master password", async () => {
@@ -186,8 +233,8 @@ test("a notice of the main window never covers a request's buttons", async () =>
   await app.waitFor("text:/连接正常/");
   expect(app.count("text:/连接正常/")).toBe(1);
   await app.wait(700);
-  await app.press("role:button[允许]");
-  await app.waitFor("role:button[允许]", { state: "gone" });
+  await app.press("role:button[允许这次]");
+  await app.waitFor("role:button[允许这次]", { state: "gone" });
 });
 
 test("the main window comes back from the tray at its full size", async () => {

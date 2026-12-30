@@ -8,7 +8,9 @@
 //! A PIN is a second, short way to the data key, good only while this process
 //! runs: what it opens is stored inside the encrypted contents, so the file
 //! alone never lets anyone try all the PINs. After a few wrong ones only the
-//! master password helps.
+//! master password helps. It stands in for the master password everywhere but
+//! in `backup` and `change_password`: with either, a few digits would be
+//! enough to carry every key away for good.
 //!
 //! The approval mode lives in here on purpose. In a plain file, an agent
 //! running on this machine could turn the prompts off by editing it.
@@ -155,10 +157,11 @@ pub struct Key {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ApprovalMode {
+    /// Each answer is for this operation, or for that session on that host for
+    /// `grant_minutes`. 0.3.0 had `once` too, which asked in the same way.
     #[default]
+    #[serde(alias = "once")]
     Ask,
-    /// An answer covers that session on that host for `grant_minutes`.
-    Once,
     /// The master password, or the PIN, with each answer.
     Password,
     Off,
@@ -582,9 +585,18 @@ impl Vault {
         self.state().pin.as_ref().filter(|(_, left)| *left > 0).map(|(pin, _)| pin.digits)
     }
 
-    /// Set the PIN, or another one. Only with the master password.
+    /// Set the PIN, or another one.
     pub fn set_pin(&self, password: &str, pin: &str) -> Result<()> {
-        let sealed = Pin::new(pin, &self.file()?.unwrap(password)?)?;
+        self.seal_pin(&self.file()?.unwrap(password)?, pin)
+    }
+
+    /// Another PIN, for who knows the one there is.
+    pub fn change_pin(&self, current: &str, pin: &str) -> Result<()> {
+        self.seal_pin(&self.try_pin(current)?, pin)
+    }
+
+    fn seal_pin(&self, data_key: &DataKey, pin: &str) -> Result<()> {
+        let sealed = Pin::new(pin, data_key)?;
         self.update(|contents| {
             contents.pin = Some(sealed.clone());
             Ok::<(), VaultError>(())
@@ -753,6 +765,13 @@ mod tests {
     }
 
     #[test]
+    fn a_mode_that_is_gone_still_asks() {
+        let settings: Settings = serde_json::from_str(r#"{"approval":"once","grantMinutes":480}"#).unwrap();
+        assert_eq!((settings.approval, settings.grant_minutes), (ApprovalMode::Ask, 480));
+        assert!(serde_json::to_string(&settings).unwrap().contains(r#""approval":"ask""#));
+    }
+
+    #[test]
     fn a_pin_opens_the_vault_again_until_the_app_ends() {
         let dir = tempfile::tempdir().unwrap();
         let first = vault(&dir);
@@ -771,6 +790,13 @@ mod tests {
         // Another master password leaves the PIN as it is.
         first.change_password("correct horse", "another one").unwrap();
         first.verify_pin("482913").unwrap();
+        // The PIN is enough for another PIN, and that one opens the same vault.
+        assert_eq!(first.change_pin("000000", "1111"), Err(VaultError::BadPin(4)));
+        first.change_pin("482913", "1357").unwrap();
+        first.lock();
+        assert_eq!(first.unlock_pin("482913"), Err(VaultError::BadPin(4)));
+        first.unlock_pin("1357").unwrap();
+        first.change_pin("1357", "482913").unwrap();
 
         // The file says nothing about it: a new run needs the master password.
         let again = vault(&dir);

@@ -97,7 +97,7 @@ export function Restore(props: { onClose: () => void }) {
             refused={refused()}
             onSubmit={restore}
           />
-          <Button size="sm" variant="outline" class="self-start" onPress={paste.start}>
+          <Button size="sm" class="self-start" onPress={paste.start}>
             粘贴两段
           </Button>
         </>
@@ -201,7 +201,7 @@ function Export(props: { onClose: () => void }) {
       <Field label="第一段密钥" mono readOnly={!!saved()} value={first()} onChange={edit(first)} />
       <Field label="第二段密钥" mono readOnly={!!saved()} value={second()} onChange={edit(second)} error={said("weak_backup_keys")} />
       <View class="flex-row gap-2">
-        <Button size="sm" variant="outline" icon={copied() ? "check" : "copy"} onPress={copy}>
+        <Button size="sm" icon={copied() ? "check" : "copy"} onPress={copy}>
           {copied() ? "已复制两段" : "复制两段"}
         </Button>
         <If when={!saved()}>
@@ -237,12 +237,12 @@ export function BackupSection() {
       <Section title="备份">
         <Card>
           <Row title="导出备份" help="一个加密文件，用单独的两段密钥打开。换电脑时用它恢复">
-            <Button size="sm" variant="outline" onPress={() => open.set("export")}>
+            <Button size="sm" onPress={() => open.set("export")}>
               导出…
             </Button>
           </Row>
           <Row title="从备份恢复" help="替换现在的主机、密钥和安全设置">
-            <Button size="sm" variant="outline" onPress={() => open.set("restore")}>
+            <Button size="sm" onPress={() => open.set("restore")}>
               恢复…
             </Button>
           </Row>

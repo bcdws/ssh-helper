@@ -163,7 +163,7 @@ export function Keys() {
   const actions = () => (
     <>
       <Button onPress={() => open.set("generate")}>生成…</Button>
-      <Button icon="plus" variant={keys().length ? "secondary" : "primary"} onPress={() => open.set("import")}>
+      <Button icon="plus" variant="primary" onPress={() => open.set("import")}>
         导入…
       </Button>
     </>

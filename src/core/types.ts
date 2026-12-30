@@ -1,10 +1,9 @@
 // What the core sends: see core/src/service.rs.
 
 export type AuthKind = "key" | "agent" | "password";
-/** `once`: an answer covers that session on that host for `grantMinutes`. */
-export type ApprovalMode = "ask" | "once" | "password" | "off";
+export type ApprovalMode = "ask" | "password" | "off";
 export type NewKeyKind = "ed25519" | "rsa4096" | "ecdsa256" | "rsa2048";
-/** The master password, or the PIN where that is enough. */
+/** The master password, or the PIN: enough for all but a backup and another master password. */
 export type Proof = { password: string } | { pin: string };
 
 export interface Host {
@@ -155,11 +154,14 @@ export interface Methods {
   "vault.unlock": [Proof, object];
   "vault.lock": [object, object];
   "vault.changePassword": [{ current: string; next: string }, object];
-  "vault.setPin": [{ password: string; pin: string }, object];
+  /** `current` is the PIN there is, in place of the password. */
+  "vault.setPin": [{ pin: string } & ({ password: string } | { current: string }), object];
   "vault.clearPin": [object, object];
   "host.save": [HostForm, { id: string }];
   /** With `files`, deletes the key files last shown by `key.files` too; `left` are those it could not. */
   "host.delete": [{ id: string; files: boolean }, { left: string[] }];
+  /** Whether the AI can see and use it. */
+  "host.hide": [{ id: string; hidden: boolean }, object];
   "host.test": [{ id: string }, { ms: number }];
   "host.disconnect": [{ id: string }, object];
   "host.trust": [{ id: string; fingerprint: string }, object];
@@ -169,7 +171,7 @@ export interface Methods {
   "key.files": [{ id: string }, KeyFile[]];
   "key.places": [object, { index: number; source: string }[]];
   "key.plan": [InstallOrder, InstallPlan];
-  "key.install": [InstallOrder & { config: string; password: string }, object];
+  "key.install": [InstallOrder & { config: string } & Proof, object];
   "backup.keys": [object, { first: string; second: string }];
   "backup.save": [{ path: string; first: string; second: string; password: string }, object];
   /** Whether it opens with two keys; else with a master password. */
@@ -179,7 +181,7 @@ export interface Methods {
   "import.apply": [{ items: number[] }, { added: number; keys: number; warnings: string[] }];
   "approval.answer": [{ id: number; approve: boolean; remember?: boolean } & Partial<{ password: string; pin: string }>, object];
   "activity.clear": [object, object];
-  "settings.save": [{ approval?: ApprovalMode; grantMinutes?: number; autoLockMinutes?: number; password?: string }, object];
+  "settings.save": [{ approval?: ApprovalMode; grantMinutes?: number; autoLockMinutes?: number } & Partial<{ password: string; pin: string }>, object];
   "server.port": [{ port: number }, object];
   "server.restart": [object, object];
   "token.get": [object, { token: string }];

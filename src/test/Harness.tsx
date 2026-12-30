@@ -2,6 +2,7 @@
 import { mount, Storage } from "nsh";
 import { App } from "../App";
 import { files } from "../core/files";
+import { restoreScheme } from "../core/scheme";
 import { start } from "../core/store";
 import { updater } from "../core/updates";
 import { fakeCore } from "./core";
@@ -26,4 +27,5 @@ updater.install = async () => {
 };
 const initial = await Storage.getItem("core");
 start(fakeCore(initial ? JSON.parse(initial) : {}));
+await restoreScheme();
 mount(App);
