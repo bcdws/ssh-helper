@@ -3,6 +3,7 @@ import { call, hosts } from "../core/store";
 import type { Host } from "../core/types";
 import { Badge, Button, Card, confirm, Dot, Empty, IconButton, MoreMenu, Notice, notify, Page, Spinner } from "../ui";
 import { action } from "../ui/action";
+import { Delete } from "./Delete";
 import { HostForm } from "./HostForm";
 import { Import } from "./Import";
 
@@ -45,11 +46,8 @@ function HostRow(props: { host: Host; onEdit: () => void }) {
     const { ms } = await call("host.test", { id: props.host.id });
     notify("ok", `${props.host.alias} 连接正常，用时 ${ms} 毫秒`);
   });
-  const remove = action(async () => {
-    const { id, alias } = props.host;
-    const sure = await confirm({ title: `删除 ${alias}？`, description: "只删除这里的记录，不影响服务器。", action: "删除" });
-    if (sure) await call("host.delete", { id });
-  });
+  const { id } = props.host;
+  const removing = signal(false);
   const disconnect = action(() => call("host.disconnect", { id: props.host.id }));
   return (
     <View class="gap-3 border-t border-border px-4 py-3 first:border-t-0">
@@ -87,11 +85,20 @@ function HostRow(props: { host: Host; onEdit: () => void }) {
           label={`${props.host.alias} 的更多操作`}
           actions={[
             { label: "断开连接", icon: "plug", onSelect: disconnect.start, disabled: props.host.state !== "ready" },
-            { label: "删除…", icon: "trash", onSelect: remove.start, destructive: true },
+            { label: "删除…", icon: "trash", onSelect: () => removing.set(true), destructive: true },
           ]}
         />
       </View>
       <If when={props.host.offered}>{(offered) => <ChangedKey id={props.host.id} offered={offered()} />}</If>
+      {removing() ? (
+        <Delete
+          title={`删除 ${props.host.alias}？`}
+          description={props.host.keyId ? "只删除这里的记录，不影响服务器。密钥仍留在保险库里。" : "只删除这里的记录，不影响服务器。"}
+          keyId={props.host.keyId}
+          run={(files) => call("host.delete", { id, files })}
+          onClose={() => removing.set(false)}
+        />
+      ) : null}
     </View>
   );
 }

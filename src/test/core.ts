@@ -112,7 +112,18 @@ export function fakeCore(initial: Partial<CoreState>): Connect {
           return change({ hosts: [...state.hosts, { ...HOST, ...rest, id: String(++next), hasPassword: !!password, state: "idle", running: 0 }] });
         }
         case "host.delete":
-          return change({ hosts: state.hosts.filter((one) => one.id !== params.id) });
+          change({ hosts: state.hosts.filter((one) => one.id !== params.id) });
+          return { left: params.files ? ["/home/me/.ssh/deploy"] : [] };
+        case "key.delete":
+          change({ keys: state.keys.filter((one) => one.id !== params.id) });
+          return { left: [] };
+        case "key.files":
+          if (params.id === "k2") return [];
+          return [
+            { source: "Windows", path: "C:\\Users\\me\\.ssh\\deploy", users: ["web-1", "staging"] },
+            { source: "Windows", path: "C:\\Users\\me\\.ssh\\deploy.pub", users: [] },
+            { source: "WSL Ubuntu", path: "/home/me/.ssh/deploy", users: ["web-1"] },
+          ];
         case "host.test":
           host(params.id, { state: "ready", error: null });
           return { ms: 42 };

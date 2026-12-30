@@ -451,6 +451,75 @@ async fn the_same_git_key_in_two_configs_is_one_line() {
     assert_eq!(shown(&app.ui("import.scan", json!({})).await), list(false));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn deletes_the_files_of_a_key_only_when_asked_and_only_those() {
+    let app = App::new().await;
+    let made = app.ui("key.generate", json!({ "name": "mine" })).await["id"].clone();
+    let other = app.ui("key.generate", json!({ "name": "other" })).await["id"].clone();
+    let texts = app.service.core.vault.read(|contents| contents.keys.iter().map(|key| (key.private_key.to_string(), key.public_key.clone())).collect::<Vec<_>>()).unwrap();
+    let [(mine, public), (others, others_public)] = &texts[..] else { panic!("two keys") };
+    let locked = russh::keys::PrivateKey::from_openssh(mine).unwrap().encrypt(&mut russh::keys::key::safe_rng(), "p").unwrap();
+    let locked = locked.to_openssh(russh::keys::ssh_key::LineEnding::LF).unwrap().to_string();
+
+    let dir = tempfile::tempdir().unwrap();
+    let ssh = dir.path().join(".ssh");
+    std::fs::create_dir_all(dir.path().join("keys")).unwrap();
+    std::fs::create_dir(&ssh).unwrap();
+    let config = "Host web\n HostName 192.0.2.1\n IdentityFile ~/.ssh/a\nHost db\n IdentityFile ~/keys/far\nHost git\n IdentityFile ~/.ssh/other\n";
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    let files = [
+        (".ssh/a", mine.replace('\n', "\r\n")),
+        (".ssh/a.pub", format!("{public}\n")),
+        (".ssh/locked", locked),
+        // Not this key's: its private key has another name.
+        (".ssh/locked.pub", others_public.clone()),
+        ("keys/far", mine.clone()),
+        (".ssh/other", others.clone()),
+        // One line that is this public key, but it lets it log in.
+        (".ssh/authorized_keys", format!("{public}\n")),
+        (".ssh/config", config.into()),
+    ];
+    for (name, text) in &files {
+        write(name, text);
+    }
+    std::os::unix::fs::symlink(dir.path().join("keys/far"), ssh.join("link")).unwrap();
+    *app.service.homes.lock().unwrap() = Some(vec![Home { source: "here".into(), dir: dir.path().into(), root: None, distro: None, user: "me".into() }]);
+    let there = || files.iter().map(|(name, _)| *name).filter(|name| dir.path().join(name).exists()).collect::<Vec<_>>();
+    let everything = there();
+
+    let host = json!({ "alias": "web", "host": "192.0.2.1", "port": 22, "user": "me", "auth": "key", "keyId": made, "remark": "", "hidden": false });
+    let first = app.ui("host.save", host.clone()).await["id"].clone();
+    assert_eq!(app.refused("host.delete", json!({ "id": first, "files": true })).await, "changed", "nothing was shown yet");
+    app.ui("key.files", json!({ "id": other })).await;
+    assert_eq!(app.refused("host.delete", json!({ "id": first, "files": true })).await, "changed", "another key was shown");
+    assert_eq!(app.service.state()["hosts"].as_array().unwrap().len(), 1);
+    let found = app.ui("key.files", json!({ "id": made })).await;
+    let shown: Vec<(&str, &Value)> = found.as_array().unwrap().iter().map(|file| (file["path"].as_str().unwrap().rsplit('/').next().unwrap(), &file["users"])).collect();
+    assert_eq!(shown, [("a", &json!(["web"])), ("a.pub", &json!([])), ("locked", &json!([])), ("far", &json!(["db"]))]);
+    assert_eq!(app.refused("key.delete", json!({ "id": made, "files": true })).await, "in_use");
+    assert_eq!(app.ui("host.delete", json!({ "id": first })).await, json!({ "left": [] }));
+    assert_eq!(there(), everything, "not asked for");
+
+    // Changed after it was shown: it is not this key any more.
+    let second = app.ui("host.save", host).await["id"].clone();
+    app.ui("key.files", json!({ "id": made })).await;
+    write(".ssh/locked", others);
+    let left = app.ui("host.delete", json!({ "id": second, "files": true })).await;
+    assert_eq!(left["left"].as_array().unwrap().len(), 1, "{left}");
+    assert_eq!(there(), [".ssh/locked", ".ssh/locked.pub", ".ssh/other", ".ssh/authorized_keys", ".ssh/config"]);
+    assert_eq!(std::fs::read_to_string(ssh.join("config")).unwrap(), config);
+    assert_eq!(app.service.state()["keys"].as_array().unwrap().len(), 2, "the vault keeps the key of a deleted host");
+
+    // A key goes with its files; one that is gone already is no failure.
+    write(".ssh/a", mine);
+    write(".ssh/a.pub", public);
+    app.ui("key.files", json!({ "id": made })).await;
+    std::fs::remove_file(ssh.join("a.pub")).unwrap();
+    assert_eq!(app.ui("key.delete", json!({ "id": made, "files": true })).await, json!({ "left": [] }));
+    assert!(!ssh.join("a").exists());
+    assert_eq!(app.service.state()["keys"].as_array().unwrap().len(), 1);
+}
+
 /// A key for a git server goes from one computer to the next: found in the SSH
 /// config, saved in a backup, restored elsewhere, and put back in its place.
 #[tokio::test(flavor = "multi_thread")]

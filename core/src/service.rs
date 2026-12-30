@@ -8,6 +8,7 @@ use crate::core::Core;
 use crate::errors::Code;
 use crate::hostkey::fingerprint_of;
 use crate::install::{self, InstallError, Order};
+use crate::keyfiles::{self, KeyFile};
 use crate::keys::{self, KeyError, NewKind};
 use crate::mcp::{Mcp, hash_token};
 use crate::pool::lock;
@@ -106,6 +107,8 @@ pub struct Service {
     scanned: Mutex<Vec<Line>>,
     /// The home directories last shown to the user.
     places: Mutex<Vec<Home>>,
+    /// The key files last shown to the user, and the key they hold: only these are ever deleted.
+    key_files: Mutex<Option<(String, Vec<KeyFile>)>>,
     /// Tests set their own; the user's are looked up each time.
     pub homes: Mutex<Option<Vec<Home>>>,
 }
@@ -159,6 +162,14 @@ struct Proof {
 #[derive(Deserialize)]
 struct Id {
     id: String,
+}
+
+#[derive(Deserialize)]
+struct DeleteForm {
+    id: String,
+    /// The key's files on this computer too, as last shown.
+    #[serde(default)]
+    files: bool,
 }
 
 fn parse<T: DeserializeOwned>(params: Value) -> Result<T> {
@@ -254,6 +265,12 @@ fn import_lines(found: Vec<Found>) -> Vec<(Line, Option<String>)> {
     lines
 }
 
+/// Delete what was agreed to; returns the files that are still there.
+async fn delete_files(agreed: Option<(Key, Vec<KeyFile>)>) -> Vec<String> {
+    let Some((key, files)) = agreed else { return Vec::new() };
+    blocking(move || files.into_iter().filter(|file| !keyfiles::delete(file, &key)).map(|file| file.shown).collect()).await
+}
+
 /// Each name once, in the order found.
 fn joined<'a>(names: impl Iterator<Item = &'a String>) -> String {
     let mut once: Vec<&str> = Vec::new();
@@ -324,6 +341,7 @@ impl Service {
             running: Default::default(),
             scanned: Default::default(),
             places: Default::default(),
+            key_files: Default::default(),
             homes: Default::default(),
         })
     }
@@ -477,7 +495,9 @@ impl Service {
             "vault.clearPin" => core.vault.clear_pin()?,
             "host.save" => return self.save_host(parse(params)?),
             "host.delete" => {
-                let Id { id } = parse(params)?;
+                let DeleteForm { id, files } = parse(params)?;
+                let key = core.vault.read(|contents| contents.hosts.iter().find(|host| host.id == id).and_then(|host| host.key_id.clone()))?;
+                let files = if files { Some(self.agreed_files(key.as_deref())?) } else { None };
                 core.vault.update(|contents| {
                     if let Some(user) = contents.hosts.iter().find(|host| host.jump_id.as_ref() == Some(&id)) {
                         return Err(wrong("in_use", format!("主机 {} 还在用它作跳板机", user.alias)));
@@ -487,6 +507,7 @@ impl Service {
                     Ok(())
                 })?;
                 core.pool.close(&id);
+                return Ok(json!({ "left": delete_files(files).await }));
             }
             "host.test" => {
                 let Id { id } = parse(params)?;
@@ -566,7 +587,8 @@ impl Service {
                 return Ok(json!({ "id": id }));
             }
             "key.delete" => {
-                let Id { id } = parse(params)?;
+                let DeleteForm { id, files } = parse(params)?;
+                let files = if files { Some(self.agreed_files(Some(&id))?) } else { None };
                 core.vault.update(|contents| {
                     if let Some(host) = contents.hosts.iter().find(|host| host.key_id.as_ref() == Some(&id)) {
                         return Err(wrong("in_use", format!("主机 {} 还在使用这个密钥", host.alias)));
@@ -574,6 +596,16 @@ impl Service {
                     contents.keys.retain(|key| key.id != id);
                     Ok(())
                 })?;
+                return Ok(json!({ "left": delete_files(files).await }));
+            }
+            "key.files" => {
+                let Id { id } = parse(params)?;
+                let key = self.key(&id)?;
+                let homes = self.find_homes().await;
+                let files = blocking(move || keyfiles::find(&homes, &key)).await;
+                let shown = files.iter().map(|file| json!({ "source": file.source, "path": file.shown, "users": file.users })).collect();
+                *lock(&self.key_files) = Some((id, files));
+                return Ok(Value::Array(shown));
             }
             "key.places" => {
                 let homes = self.find_homes().await;
@@ -741,12 +773,23 @@ impl Service {
         }
     }
 
+    fn key(&self, id: &str) -> Result<Key> {
+        let key = self.core.vault.read(|contents| contents.keys.iter().find(|key| key.id == id).cloned())?;
+        key.ok_or_else(|| wrong("missing", "这个密钥已经不存在"))
+    }
+
+    /// The files the user saw before agreeing, with the key they must still hold.
+    fn agreed_files(&self, id: Option<&str>) -> Result<(Key, Vec<KeyFile>)> {
+        let shown = lock(&self.key_files).clone();
+        let (id, files) = shown.filter(|(shown, _)| Some(shown.as_str()) == id).ok_or_else(|| wrong("changed", "密钥刚刚变了，请重新打开再删除"))?;
+        Ok((self.key(&id)?, files))
+    }
+
     /// What the form asks for, checked, with the key's text at hand.
     fn with_order<T>(&self, form: &InstallForm, run: impl FnOnce(&Home, &Order) -> Result<T>) -> Result<T> {
         check_file(&form.file)?;
         let home = lock(&self.places).get(form.place).cloned().ok_or_else(|| wrong("place", "请选择安装位置"))?;
-        let key = self.core.vault.read(|contents| contents.keys.iter().find(|key| key.id == form.id).cloned())?;
-        let key = key.ok_or_else(|| wrong("missing", "这个密钥已经不存在"))?;
+        let key = self.key(&form.id)?;
         let sites = read_sites(&form.sites, &key.sites)?;
         let private = keys::file_text(&key)?;
         run(&home, &Order { file: &form.file, private: &private, public: &key.public_key, sites: &sites })

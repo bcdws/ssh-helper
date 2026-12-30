@@ -79,6 +79,46 @@ test("imports the hosts chosen from the SSH config", async () => {
   await app.waitFor("已导入 2 台主机、1 把代码网站的密钥");
 });
 
+test("deletes a host, and its key's files here only when ticked", async () => {
+  const app = await launch();
+  const ask = async (alias: string) => {
+    await app.press(`label:${alias} 的更多操作`);
+    await app.press("text:删除…");
+    await app.waitFor(`删除 ${alias}？`);
+  };
+  await ask("legacy");
+  expect(app.shows("text:/密钥文件/")).toBe(false);
+  await app.press("role:button[删除]");
+  await app.waitFor("label:legacy 的更多操作", { state: "gone" });
+  await ask("db-1");
+  await app.waitFor("同时删除本机的密钥文件");
+  await app.press("role:button[删除]");
+  await app.waitFor("label:db-1 的更多操作", { state: "gone" });
+  expect(app.shows("text:/没能删除/")).toBe(false);
+  await ask("web-1");
+  await app.waitFor("WSL Ubuntu  /home/me/.ssh/deploy");
+  expect(app.shows("text:/还在用这些文件/")).toBe(false);
+  await app.press("同时删除本机的密钥文件");
+  await app.waitFor("text:/SSH 配置里的 web-1、staging 还在用这些文件/");
+  await app.press("role:button[删除]");
+  await app.waitFor("没能删除 /home/me/.ssh/deploy，请手动删除");
+  expect(app.shows("label:web-1 的更多操作")).toBe(false);
+});
+
+test("deletes a key after saying what is lost", async () => {
+  const app = await launch();
+  await app.press("role:tab[密钥]");
+  await app.press("role:button[删除 ops-2024]");
+  await app.waitFor("本机的 ~/.ssh 里没有找到这把密钥的文件。");
+  await app.press("role:button[取消]");
+  await app.press("role:button[删除 github]");
+  await app.press("同时删除本机的密钥文件");
+  await app.waitFor("text:/就找不回来了/");
+  await app.press("role:button[删除]");
+  await app.waitFor("role:button[删除 github]", { state: "gone" });
+  expect(app.shows("role:button[删除 ops-2024]")).toBe(true);
+});
+
 test("asks for a private key's passphrase when it needs one", async () => {
   const app = await launch();
   await app.press("role:tab[密钥]");

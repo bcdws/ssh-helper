@@ -2,8 +2,9 @@ import { signal, Text, View } from "nsh";
 import { files, fileName } from "../core/files";
 import { call, codeOf, keys, reason } from "../core/store";
 import type { Key, NewKeyKind } from "../core/types";
-import { Button, Card, Choice, confirm, CopyButton, Dialog, Empty, Field, IconButton, notify, Page } from "../ui";
+import { Button, Card, Choice, CopyButton, Dialog, Empty, Field, IconButton, notify, Page } from "../ui";
 import { action } from "../ui/action";
+import { Delete } from "./Delete";
 import { InstallKey } from "./InstallKey";
 
 /** The git server a file name speaks of. */
@@ -124,11 +125,8 @@ function KeyRow(props: { item: Key }) {
   const used = () => props.item.usedBy;
   const users = () => [...used(), ...props.item.sites];
   const installing = signal(false);
-  const remove = action(async () => {
-    const { id, name } = props.item;
-    const sure = await confirm({ title: `删除密钥 ${name}？`, description: "私钥会从保险库里永久删除。已安装到本机或导出的密钥文件不受影响。", action: "删除" });
-    if (sure) await call("key.delete", { id });
-  });
+  const { id } = props.item;
+  const removing = signal(false);
   return (
     <View class="flex-row items-center gap-3 border-t border-border px-4 py-3 first:border-t-0">
       <View class="min-w-0 flex-1 gap-0.5">
@@ -142,9 +140,19 @@ function KeyRow(props: { item: Key }) {
         icon="trash"
         label={used().length ? "使用中，不能删除" : `删除 ${props.item.name}`}
         disabled={used().length > 0}
-        onPress={remove.start}
+        onPress={() => removing.set(true)}
       />
       {installing() ? <InstallKey item={props.item} onClose={() => installing.set(false)} /> : null}
+      {removing() ? (
+        <Delete
+          title={`删除密钥 ${props.item.name}？`}
+          description="私钥会从保险库里永久删除。以前导出的备份不受影响。"
+          keyId={id}
+          warning="保险库和本机的文件都会删除。没有备份的话，这把密钥就找不回来了。"
+          run={(files) => call("key.delete", { id, files })}
+          onClose={() => removing.set(false)}
+        />
+      ) : null}
     </View>
   );
 }

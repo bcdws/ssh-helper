@@ -2,7 +2,7 @@
 
 use crate::vault::Key;
 use russh::keys::{
-    Algorithm, EcdsaCurve, HashAlg, PrivateKey, decode_secret_key,
+    Algorithm, EcdsaCurve, HashAlg, PrivateKey, PublicKey, decode_secret_key,
     ssh_key::{LineEnding, private::RsaKeypair},
 };
 use serde::Deserialize;
@@ -67,6 +67,22 @@ pub fn parse(text: &str, passphrase: Option<&str>) -> Result<PrivateKey, KeyErro
 
 pub fn fingerprint(key: &russh::keys::PublicKey) -> String {
     key.fingerprint(HashAlg::Sha256).to_string()
+}
+
+/// Whether `text` is this private key, in whatever format. OpenSSH's says so
+/// without the passphrase.
+pub fn is_private(text: &str, key: &Key) -> bool {
+    let text = text.trim();
+    if text == key.private_key.trim() {
+        return true;
+    }
+    let clean = Zeroizing::new(text.lines().map(str::trim).collect::<Vec<_>>().join("\n"));
+    let read = PrivateKey::from_openssh(clean.as_str()).ok().or_else(|| parse(text, key.passphrase.as_ref().map(|value| value.as_str())).ok());
+    read.is_some_and(|read| fingerprint(read.public_key()) == key.fingerprint)
+}
+
+pub fn is_public(text: &str, key: &Key) -> bool {
+    PublicKey::from_openssh(text.trim()).is_ok_and(|read| fingerprint(&read) == key.fingerprint)
 }
 
 fn record(name: &str, private_key: Zeroizing<String>, passphrase: Option<&str>, key: &PrivateKey) -> Key {
