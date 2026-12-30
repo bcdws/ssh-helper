@@ -97,10 +97,6 @@ impl Target {
     fn hops(&self) -> u32 {
         1 + self.jump.as_ref().map_or(0, |jump| jump.hops())
     }
-
-    fn describe(&self) -> String {
-        format!("ssh host \"{}\" ({}@{}:{})", self.alias, self.user, self.host, self.port)
-    }
 }
 
 /// Where the pool reports host keys and reads the ones already known.
@@ -375,7 +371,9 @@ pub struct Status {
 }
 
 pub struct Connection {
+    /// As it was when this opened; the host's name now is `alias`.
     pub target: Target,
+    alias: Mutex<String>,
     keys: Arc<dyn HostKeys>,
     live: tokio::sync::Mutex<Option<Arc<Live>>>,
     /// A copy of `live` that status readers can see without waiting.
@@ -389,6 +387,7 @@ pub struct Connection {
 impl Connection {
     fn new(target: Target, keys: Arc<dyn HostKeys>) -> Arc<Self> {
         Arc::new(Connection {
+            alias: Mutex::new(target.alias.clone()),
             target,
             keys,
             live: Default::default(),
@@ -398,6 +397,23 @@ impl Connection {
             sessions: Default::default(),
             closed: CancellationToken::new(),
         })
+    }
+
+    fn describe(&self) -> String {
+        format!("ssh host \"{}\" ({}@{}:{})", *lock(&self.alias), self.target.user, self.target.host, self.target.port)
+    }
+
+    /// The host has another name now; the old one is not mentioned any more.
+    fn rename(&self, alias: &str) {
+        if *lock(&self.alias) == alias {
+            return;
+        }
+        let before = self.describe();
+        *lock(&self.alias) = alias.into();
+        let after = self.describe();
+        let mut stats = lock(&self.stats);
+        stats.last_error = stats.last_error.take().map(|error| error.replace(&before, &after));
+        stats.last_failure = None;
     }
 
     fn touch(&self) {
@@ -412,7 +428,7 @@ impl Connection {
     async fn ensure(&self) -> Result<Arc<Live>> {
         let mut slot = self.live.lock().await;
         if self.closed.is_cancelled() {
-            return Err(Failure::new(Code::TransportLost, format!("{} was closed", self.target.describe())));
+            return Err(Failure::new(Code::TransportLost, format!("{} was closed", self.describe())));
         }
         if let Some(live) = slot.as_ref().filter(|live| !live.handle.is_closed()) {
             return Ok(live.clone());
@@ -457,7 +473,7 @@ impl Connection {
                 Ok(live)
             }
             Err(failure) => {
-                let message = format!("{} failed: {}", self.target.describe(), failure.message);
+                let message = format!("{} failed: {}", self.describe(), failure.message);
                 stats.last_error = Some(message.clone());
                 stats.last_code = Some(failure.code);
                 stats.offered = lock(&seen).mismatch.take();
@@ -598,12 +614,12 @@ impl Connection {
             match opened {
                 Ok(channel) => break (live, channel),
                 Err(error @ russh::Error::ChannelOpenFailure(_)) => {
-                    return Err(Failure::new(Code::Error, format!("{} refused a new channel: {error}", self.target.describe())));
+                    return Err(Failure::new(Code::Error, format!("{} refused a new channel: {error}", self.describe())));
                 }
                 Err(error) => {
                     self.drop_live(&live).await;
                     if std::mem::replace(&mut retried, true) {
-                        return Err(Failure::new(Code::TransportLost, format!("{} is not connected: {error}", self.target.describe())));
+                        return Err(Failure::new(Code::TransportLost, format!("{} is not connected: {error}", self.describe())));
                     }
                 }
             }
@@ -624,12 +640,12 @@ impl Connection {
         permit: OwnedSemaphorePermit,
     ) {
         let mut answer = Some(answer);
-        let lost = |target: &Target| Failure::new(Code::TransportLost, format!("{}: the connection was lost while the command ran", target.describe()));
+        let lost = || Failure::new(Code::TransportLost, format!("{}: the connection was lost while the command ran", self.describe()));
         let (mut channel, writer) = channel.split();
         if writer.exec(true, format!("{PID_REPORT}\n{}", request.command)).await.is_err() {
             self.drop_live(&live).await;
             if let Some(answer) = answer.take() {
-                let _ = answer.send(Err(lost(&self.target)));
+                let _ = answer.send(Err(lost()));
             }
             return;
         }
@@ -715,9 +731,9 @@ impl Connection {
         match answer.take() {
             Some(answer) => {
                 let result = if refused {
-                    Err(Failure::new(Code::Error, format!("{} refused to run the command", self.target.describe())))
+                    Err(Failure::new(Code::Error, format!("{} refused to run the command", self.describe())))
                 } else if out.lost {
-                    Err(lost(&self.target))
+                    Err(lost())
                 } else {
                     Ok(out)
                 };
@@ -767,7 +783,7 @@ impl Connection {
     /// returned; this program removes neither.
     pub async fn background(self: &Arc<Self>, command: &str, cancel: CancellationToken) -> Result<Background> {
         let end = terminator(command);
-        let alias: String = self.target.alias.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+        let alias: String = lock(&self.alias).chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
         let log = format!("{alias}-{}-{}.log", timestamp(), random_hex(3));
         let script = format!(
             r#"__sshh_umask=$(umask)
@@ -1052,12 +1068,13 @@ impl Pool {
     }
 
     /// The connection for a host. A changed address, login or key gets a new
-    /// one; the old one is closed.
+    /// one; the old one is closed. Another name changes nothing.
     pub fn connection(&self, target: Target) -> Arc<Connection> {
         let mut connections = lock(&self.connections);
         if let Some(existing) = connections.get(&target.id) {
             let same_trust = existing.target.trusts_like(&target, existing.is_connected());
-            if existing.target.same_as(&target) && existing.target.alias == target.alias && same_trust {
+            if existing.target.same_as(&target) && same_trust {
+                existing.rename(&target.alias);
                 return existing.clone();
             }
             existing.close();
@@ -1069,6 +1086,12 @@ impl Pool {
 
     pub fn status(&self, host_id: &str) -> Option<Status> {
         lock(&self.connections).get(host_id).map(|connection| connection.status())
+    }
+
+    pub fn rename(&self, host_id: &str, alias: &str) {
+        if let Some(connection) = lock(&self.connections).get(host_id) {
+            connection.rename(alias);
+        }
     }
 
     pub fn close(&self, host_id: &str) {

@@ -8,7 +8,6 @@ use crate::core::Core;
 use crate::errors::Code;
 use crate::hostkey::fingerprint_of;
 use crate::install::{self, InstallError, Order};
-use crate::keyfiles::{self, KeyFile};
 use crate::keys::{self, KeyError, NewKind};
 use crate::mcp::{Mcp, hash_token};
 use crate::pool::lock;
@@ -107,8 +106,6 @@ pub struct Service {
     scanned: Mutex<Vec<Line>>,
     /// The home directories last shown to the user.
     places: Mutex<Vec<Home>>,
-    /// The key files last shown to the user, and the key they hold: only these are ever deleted.
-    key_files: Mutex<Option<(String, Vec<KeyFile>)>>,
     /// Tests set their own; the user's are looked up each time.
     pub homes: Mutex<Option<Vec<Home>>>,
 }
@@ -164,14 +161,6 @@ struct Proof {
 #[derive(Deserialize)]
 struct Id {
     id: String,
-}
-
-#[derive(Deserialize)]
-struct DeleteForm {
-    id: String,
-    /// The key's files on this computer too, as last shown.
-    #[serde(default)]
-    files: bool,
 }
 
 fn parse<T: DeserializeOwned>(params: Value) -> Result<T> {
@@ -267,12 +256,6 @@ fn import_lines(found: Vec<Found>) -> Vec<(Line, Option<String>)> {
     lines
 }
 
-/// Delete what was agreed to; returns the files that are still there.
-async fn delete_files(agreed: Option<(Key, Vec<KeyFile>)>) -> Vec<String> {
-    let Some((key, files)) = agreed else { return Vec::new() };
-    blocking(move || files.into_iter().filter(|file| !keyfiles::delete(file, &key)).map(|file| file.shown).collect()).await
-}
-
 /// Each name once, in the order found.
 fn joined<'a>(names: impl Iterator<Item = &'a String>) -> String {
     let mut once: Vec<&str> = Vec::new();
@@ -343,7 +326,6 @@ impl Service {
             running: Default::default(),
             scanned: Default::default(),
             places: Default::default(),
-            key_files: Default::default(),
             homes: Default::default(),
         })
     }
@@ -504,9 +486,7 @@ impl Service {
             "vault.clearPin" => core.vault.clear_pin()?,
             "host.save" => return self.save_host(parse(params)?),
             "host.delete" => {
-                let DeleteForm { id, files } = parse(params)?;
-                let key = core.vault.read(|contents| contents.hosts.iter().find(|host| host.id == id).and_then(|host| host.key_id.clone()))?;
-                let files = if files { Some(self.agreed_files(key.as_deref())?) } else { None };
+                let Id { id } = parse(params)?;
                 core.vault.update(|contents| {
                     if let Some(user) = contents.hosts.iter().find(|host| host.jump_id.as_ref() == Some(&id)) {
                         return Err(wrong("in_use", format!("主机 {} 还在用它作跳板机", user.alias)));
@@ -516,7 +496,6 @@ impl Service {
                     Ok(())
                 })?;
                 core.pool.close(&id);
-                return Ok(json!({ "left": delete_files(files).await }));
             }
             "host.test" => {
                 let Id { id } = parse(params)?;
@@ -610,9 +589,25 @@ impl Service {
                 let id = core.vault.update(|contents| Ok::<_, UiError>(add_key(contents, key)))?;
                 return Ok(json!({ "id": id }));
             }
+            "key.rename" => {
+                #[derive(Deserialize)]
+                struct Form {
+                    id: String,
+                    name: String,
+                }
+                let Form { id, name } = parse(params)?;
+                let name = name.trim();
+                if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+                    return Err(wrong("name", "名称不能为空，最多 64 个字"));
+                }
+                core.vault.update(|contents| {
+                    let key = contents.keys.iter_mut().find(|key| key.id == id).ok_or_else(|| wrong("missing", "这个密钥已经不存在"))?;
+                    key.name = name.into();
+                    Ok::<_, UiError>(())
+                })?;
+            }
             "key.delete" => {
-                let DeleteForm { id, files } = parse(params)?;
-                let files = if files { Some(self.agreed_files(Some(&id))?) } else { None };
+                let Id { id } = parse(params)?;
                 core.vault.update(|contents| {
                     if let Some(host) = contents.hosts.iter().find(|host| host.key_id.as_ref() == Some(&id)) {
                         return Err(wrong("in_use", format!("主机 {} 还在使用这个密钥", host.alias)));
@@ -620,16 +615,6 @@ impl Service {
                     contents.keys.retain(|key| key.id != id);
                     Ok(())
                 })?;
-                return Ok(json!({ "left": delete_files(files).await }));
-            }
-            "key.files" => {
-                let Id { id } = parse(params)?;
-                let key = self.key(&id)?;
-                let homes = self.find_homes().await;
-                let files = blocking(move || keyfiles::find(&homes, &key)).await;
-                let shown = files.iter().map(|file| json!({ "source": file.source, "path": file.shown, "users": file.users })).collect();
-                *lock(&self.key_files) = Some((id, files));
-                return Ok(Value::Array(shown));
             }
             "key.places" => {
                 let homes = self.find_homes().await;
@@ -748,7 +733,7 @@ impl Service {
     }
 
     fn save_host(&self, form: HostForm) -> Result<Value> {
-        let (id, stale) = self.core.vault.update(|contents| {
+        let (id, changed) = self.core.vault.update(|contents| {
             let id = form.id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             check_host(contents, &id, &form)?;
             let old = contents.hosts.iter().find(|host| host.id == id).cloned();
@@ -775,14 +760,17 @@ impl Service {
                 hidden: form.hidden,
                 host_key: old.as_ref().filter(|_| same_place).and_then(|old| old.host_key.clone()),
             };
-            let stale = old.is_some();
+            let new_password = form.password.as_ref().is_some_and(|password| !password.is_empty());
+            // Its name and the note say nothing about where it is or how to log in.
+            let changed = old.is_some_and(|old| new_password || Host { alias: host.alias.clone(), remark: host.remark.clone(), ..old } != host);
             match contents.hosts.iter_mut().find(|other| other.id == id) {
                 Some(other) => *other = host,
                 None => contents.hosts.push(host),
             }
-            Ok((id, stale))
+            Ok((id, changed))
         })?;
-        if stale {
+        self.core.pool.rename(&id, &form.alias);
+        if changed {
             // The permission given was for the host as it was.
             self.core.approvals.clear_grants();
         }
@@ -802,13 +790,6 @@ impl Service {
         key.ok_or_else(|| wrong("missing", "这个密钥已经不存在"))
     }
 
-    /// The files the user saw before agreeing, with the key they must still hold.
-    fn agreed_files(&self, id: Option<&str>) -> Result<(Key, Vec<KeyFile>)> {
-        let shown = lock(&self.key_files).clone();
-        let (id, files) = shown.filter(|(shown, _)| Some(shown.as_str()) == id).ok_or_else(|| wrong("changed", "密钥刚刚变了，请重新打开再删除"))?;
-        Ok((self.key(&id)?, files))
-    }
-
     /// What the form asks for, checked, with the key's text at hand.
     fn with_order<T>(&self, form: &InstallForm, run: impl FnOnce(&Home, &Order) -> Result<T>) -> Result<T> {
         check_file(&form.file)?;
@@ -821,28 +802,31 @@ impl Service {
 
     async fn scan(&self) -> Result<Value> {
         let (hosts, saved) = self.core.vault.read(|contents| {
-            let hosts: Vec<String> = contents.hosts.iter().map(|host| host.alias.to_lowercase()).collect();
+            let hosts = contents.hosts.clone();
             let saved: Vec<(String, Vec<Site>)> = contents.keys.iter().map(|key| (key.fingerprint.clone(), key.sites.clone())).collect();
             (hosts, saved)
         })?;
         let homes = self.find_homes().await;
         let lines = blocking(move || import_lines(homes.iter().flat_map(sshconfig::scan).collect())).await;
+        let all: Vec<Found> = lines.iter().flat_map(|(line, _)| line.clone()).collect();
         let shown = lines
             .iter()
             .enumerate()
             .map(|(index, (line, print))| {
                 let first = &line[0];
+                let named = hosts.iter().any(|host| host.alias.eq_ignore_ascii_case(&first.alias));
+                let renamed = hosts.iter().find(|host| !first.site && !named && sshconfig::is_same(&hosts, host, first, &all)).map(|host| &host.alias);
                 let exists = if first.site {
                     // A saved key is still worth importing for a site it is not known for.
                     saved.iter().filter(|(known, _)| Some(known) == print.as_ref()).any(|(_, sites)| {
                         line.iter().all(|found| sites.iter().any(|site| site.alias.eq_ignore_ascii_case(&found.alias)))
                     })
                 } else {
-                    hosts.contains(&first.alias.to_lowercase())
+                    named || renamed.is_some()
                 };
                 json!({
                     "index": index, "source": joined(line.iter().map(|found| &found.source)), "alias": joined(line.iter().map(|found| &found.alias)),
-                    "host": first.host, "port": first.port, "user": first.user, "jump": first.jump, "site": first.site, "exists": exists,
+                    "host": first.host, "port": first.port, "user": first.user, "jump": first.jump, "site": first.site, "exists": exists, "savedAs": renamed,
                 })
             })
             .collect();
@@ -852,6 +836,7 @@ impl Service {
 
     fn import(&self, items: &[usize]) -> Result<Value> {
         let scanned = lock(&self.scanned).clone();
+        let all: Vec<Found> = scanned.iter().flatten().cloned().collect();
         let chosen: Vec<Line> = items.iter().filter_map(|index| scanned.get(*index).cloned()).collect();
         let mut warnings = Vec::new();
         // Read the files before the vault is held.
@@ -882,6 +867,8 @@ impl Service {
         let (mut added, mut added_keys) = (0, 0);
         self.core.vault.update(|contents| {
             let mut jumps = Vec::new();
+            // Two names chosen together for one machine are both wanted.
+            let before = contents.hosts.clone();
             for (found, key) in hosts {
                 if found.site {
                     // Only its key is of use here.
@@ -899,11 +886,15 @@ impl Service {
                     warnings.push(format!("{}：别名已存在，已跳过", found.alias));
                     continue;
                 }
+                if let Some(same) = before.iter().find(|host| sshconfig::is_same(&before, host, &found, &all)) {
+                    warnings.push(format!("{}：已导入为 {}，已跳过", found.alias, same.alias));
+                    continue;
+                }
                 let id = uuid::Uuid::new_v4().to_string();
                 let agent = found.identity.is_none();
                 let key_id = key.map(|key| add_key(contents, key));
-                if let Some(jump) = found.jump {
-                    jumps.push((id.clone(), found.alias.clone(), jump));
+                if found.jump.is_some() {
+                    jumps.push((id.clone(), found.clone()));
                 }
                 contents.hosts.push(Host {
                     id,
@@ -920,15 +911,15 @@ impl Service {
                 });
                 added += 1;
             }
-            for (id, alias, jump) in jumps {
-                let through = contents.hosts.iter().find(|host| host.alias == jump && host.id != id).map(|host| host.id.clone());
+            for (id, found) in jumps {
+                let through = sshconfig::through(&contents.hosts, &found, &all).filter(|host| host.id != id).map(|host| host.id.clone());
                 match through {
                     Some(through) => {
                         if let Some(host) = contents.hosts.iter_mut().find(|host| host.id == id) {
                             host.jump_id = Some(through);
                         }
                     }
-                    None => warnings.push(format!("{alias}：跳板机 {jump} 没有导入，请手动选择")),
+                    None => warnings.push(format!("{}：跳板机 {} 没有导入，请手动选择", found.alias, found.jump.unwrap_or_default())),
                 }
             }
             Ok::<(), UiError>(())

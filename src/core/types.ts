@@ -108,14 +108,6 @@ export interface HostForm {
   password?: string;
 }
 
-/** A file on this computer that holds a saved key. */
-export interface KeyFile {
-  source: string;
-  path: string;
-  /** Hosts of the SSH config that log in with it. */
-  users: string[];
-}
-
 export interface Found {
   index: number;
   /** Where it was found, and its name; a key that several places name has them all, joined with "、". */
@@ -127,8 +119,10 @@ export interface Found {
   jump: string | null;
   /** A git server: only its key is of use. */
   site: boolean;
-  /** Nothing to import: a host of that name, or that key for those sites, is saved. */
+  /** Nothing to import: that host, or that key for those sites, is saved. */
   exists: boolean;
+  /** The saved host's name, when it has another one here. */
+  savedAs: string | null;
 }
 
 /** What installing a key would do. */
@@ -158,8 +152,7 @@ export interface Methods {
   "vault.setPin": [{ pin: string } & ({ password: string } | { current: string }), object];
   "vault.clearPin": [object, object];
   "host.save": [HostForm, { id: string }];
-  /** With `files`, deletes the key files last shown by `key.files` too; `left` are those it could not. */
-  "host.delete": [{ id: string; files: boolean }, { left: string[] }];
+  "host.delete": [{ id: string }, object];
   /** Whether the AI can see and use it. */
   "host.hide": [{ id: string; hidden: boolean }, object];
   "host.test": [{ id: string }, { ms: number }];
@@ -167,8 +160,7 @@ export interface Methods {
   "host.trust": [{ id: string; fingerprint: string }, object];
   "key.import": [{ name: string; text?: string; path?: string; passphrase?: string; sites?: string }, { id: string }];
   "key.generate": [{ name: string; kind: NewKeyKind }, { id: string }];
-  "key.delete": [{ id: string; files: boolean }, { left: string[] }];
-  "key.files": [{ id: string }, KeyFile[]];
+  "key.delete": [{ id: string }, object];
   "key.places": [object, { index: number; source: string }[]];
   "key.plan": [InstallOrder, InstallPlan];
   "key.install": [InstallOrder & { config: string } & Proof, object];
@@ -177,6 +169,7 @@ export interface Methods {
   /** Whether it opens with two keys; else with a master password. */
   "backup.look": [{ path: string }, { keys: boolean }];
   "backup.restore": [{ path: string } & ({ first: string; second: string } | { password: string }), { kept: string | null }];
+  "key.rename": [{ id: string; name: string }, object];
   "import.scan": [object, Found[]];
   "import.apply": [{ items: number[] }, { added: number; keys: number; warnings: string[] }];
   "approval.answer": [{ id: number; approve: boolean; remember?: boolean } & Partial<{ password: string; pin: string }>, object];

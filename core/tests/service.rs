@@ -233,6 +233,45 @@ async fn hiding_a_host_takes_it_away_at_once() {
     assert_eq!(app.refused("host.hide", json!({ "id": "none", "hidden": true })).await, "missing");
 }
 
+/// Another name or note leaves what was allowed, and the connection, as they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn renaming_a_host_keeps_its_connection_and_what_was_allowed() {
+    let Some(sshd) = sshd() else { return };
+    let app = App::new().await;
+    let id = app.add_host(&sshd, "box", false).await;
+    let client = app.client().await;
+    let run = |alias: &str, command: &str| json!({ "host": alias, "command": command });
+    // The port on this side is another one for each connection.
+    let port = "echo ${SSH_CONNECTION% * *}";
+    let call = client.start("ssh_run", run("box", port));
+    let asked = app.approvals(1).await[0]["id"].clone();
+    app.ui("approval.answer", json!({ "id": asked, "approve": true, "remember": true })).await;
+    let (first, _) = call.await.unwrap();
+
+    let form = |change: Value| {
+        let host = app.service.state()["hosts"][0].clone();
+        let mut form = json!({ "id": id });
+        for field in ["alias", "host", "port", "user", "auth", "keyId", "jumpId", "remark", "hidden"] {
+            form[field] = change.get(field).unwrap_or(&host[field]).clone();
+        }
+        form
+    };
+    app.ui("host.save", form(json!({ "alias": "new-name", "remark": "another note" }))).await;
+    let listed = client.call("ssh_hosts", json!({})).await.0;
+    assert!(listed.contains("- new-name → ") && listed.contains("[ready]") && !listed.contains("box"), "{listed}");
+    let (second, _) = client.call("ssh_run", run("new-name", port)).await;
+    assert_eq!(second.replace("[note] new-name: another note", "[note] box: test box"), first, "the same connection, without asking");
+    assert_eq!(app.service.core.pool.status(&id).unwrap().connects, 1);
+    let (text, error) = client.call("ssh_run", run("box", "echo hi")).await;
+    assert!(error && text.contains("known hosts: new-name"), "{text}");
+
+    // Anything else about it asks again.
+    app.ui("host.save", form(json!({ "host": "localhost" }))).await;
+    let call = client.start("ssh_run", run("new-name", "echo hi"));
+    app.approvals(1).await;
+    call.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_locked_vault_asks_to_be_unlocked() {
     let Some(sshd) = sshd() else { return };
@@ -503,73 +542,67 @@ async fn the_same_git_key_in_two_configs_is_one_line() {
     assert_eq!(shown(&app.ui("import.scan", json!({})).await), list(false));
 }
 
+/// The SSH config keeps the old name of a host renamed here.
 #[tokio::test(flavor = "multi_thread")]
-async fn deletes_the_files_of_a_key_only_when_asked_and_only_those() {
+async fn a_renamed_host_is_still_known_in_the_ssh_config() {
     let app = App::new().await;
-    let made = app.ui("key.generate", json!({ "name": "mine" })).await["id"].clone();
-    let other = app.ui("key.generate", json!({ "name": "other" })).await["id"].clone();
-    let texts = app.service.core.vault.read(|contents| contents.keys.iter().map(|key| (key.private_key.to_string(), key.public_key.clone())).collect::<Vec<_>>()).unwrap();
-    let [(mine, public), (others, others_public)] = &texts[..] else { panic!("two keys") };
-    let locked = russh::keys::PrivateKey::from_openssh(mine).unwrap().encrypt(&mut russh::keys::key::safe_rng(), "p").unwrap();
-    let locked = locked.to_openssh(russh::keys::ssh_key::LineEnding::LF).unwrap().to_string();
-
     let dir = tempfile::tempdir().unwrap();
-    let ssh = dir.path().join(".ssh");
-    std::fs::create_dir_all(dir.path().join("keys")).unwrap();
-    std::fs::create_dir(&ssh).unwrap();
-    let config = "Host web\n HostName 192.0.2.1\n IdentityFile ~/.ssh/a\nHost db\n IdentityFile ~/keys/far\nHost git\n IdentityFile ~/.ssh/other\n";
-    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
-    let files = [
-        (".ssh/a", mine.replace('\n', "\r\n")),
-        (".ssh/a.pub", format!("{public}\n")),
-        (".ssh/locked", locked),
-        // Not this key's: its private key has another name.
-        (".ssh/locked.pub", others_public.clone()),
-        ("keys/far", mine.clone()),
-        (".ssh/other", others.clone()),
-        // One line that is this public key, but it lets it log in.
-        (".ssh/authorized_keys", format!("{public}\n")),
-        (".ssh/config", config.into()),
-    ];
-    for (name, text) in &files {
-        write(name, text);
-    }
-    std::os::unix::fs::symlink(dir.path().join("keys/far"), ssh.join("link")).unwrap();
+    std::fs::create_dir(dir.path().join(".ssh")).unwrap();
+    let config = dir.path().join(".ssh/config");
+    let jump = "Host gate\n HostName 192.0.2.1\n User me\n";
+    let inner = "Host inner\n HostName 192.0.2.5\n User me\n ProxyJump gate\n";
+    std::fs::write(&config, format!("{jump}{inner}")).unwrap();
     *app.service.homes.lock().unwrap() = Some(vec![Home { source: "here".into(), dir: dir.path().into(), root: None, distro: None, user: "me".into() }]);
-    let there = || files.iter().map(|(name, _)| *name).filter(|name| dir.path().join(name).exists()).collect::<Vec<_>>();
-    let everything = there();
+    let scan = async || {
+        let found = app.ui("import.scan", json!({})).await;
+        let lines = found.as_array().unwrap().iter();
+        lines.map(|line| format!("{} {} {}", line["alias"].as_str().unwrap(), line["exists"], line["savedAs"].as_str().unwrap_or("-"))).collect::<Vec<_>>()
+    };
+    let id = |alias: &str| app.service.state()["hosts"].as_array().unwrap().iter().find(|host| host["alias"] == alias).unwrap()["id"].clone();
+    let jump_of = |alias: &str| app.service.state()["hosts"].as_array().unwrap().iter().find(|host| host["alias"] == alias).unwrap()["jumpId"].clone();
+    let rename = async |from: &str, to: &str, host: &str, jump: Value| {
+        app.ui("host.save", json!({ "id": id(from), "alias": to, "host": host, "port": 22, "user": "me", "auth": "agent", "jumpId": jump })).await;
+    };
 
-    let host = json!({ "alias": "web", "host": "192.0.2.1", "port": 22, "user": "me", "auth": "key", "keyId": made, "remark": "", "hidden": false });
-    let first = app.ui("host.save", host.clone()).await["id"].clone();
-    assert_eq!(app.refused("host.delete", json!({ "id": first, "files": true })).await, "changed", "nothing was shown yet");
-    app.ui("key.files", json!({ "id": other })).await;
-    assert_eq!(app.refused("host.delete", json!({ "id": first, "files": true })).await, "changed", "another key was shown");
-    assert_eq!(app.service.state()["hosts"].as_array().unwrap().len(), 1);
-    let found = app.ui("key.files", json!({ "id": made })).await;
-    let shown: Vec<(&str, &Value)> = found.as_array().unwrap().iter().map(|file| (file["path"].as_str().unwrap().rsplit('/').next().unwrap(), &file["users"])).collect();
-    assert_eq!(shown, [("a", &json!(["web"])), ("a.pub", &json!([])), ("locked", &json!([])), ("far", &json!(["db"]))]);
-    assert_eq!(app.refused("key.delete", json!({ "id": made, "files": true })).await, "in_use");
-    assert_eq!(app.ui("host.delete", json!({ "id": first })).await, json!({ "left": [] }));
-    assert_eq!(there(), everything, "not asked for");
+    assert_eq!(scan().await, ["gate false -", "inner false -"]);
+    app.ui("import.apply", json!({ "items": [0] })).await;
+    assert_eq!(scan().await, ["gate true -", "inner false -"]);
+    rename("gate", "front", "192.0.2.1", Value::Null).await;
+    assert_eq!(scan().await, ["gate true front", "inner false -"]);
 
-    // Changed after it was shown: it is not this key any more.
-    let second = app.ui("host.save", host).await["id"].clone();
-    app.ui("key.files", json!({ "id": made })).await;
-    write(".ssh/locked", others);
-    let left = app.ui("host.delete", json!({ "id": second, "files": true })).await;
-    assert_eq!(left["left"].as_array().unwrap().len(), 1, "{left}");
-    assert_eq!(there(), [".ssh/locked", ".ssh/locked.pub", ".ssh/other", ".ssh/authorized_keys", ".ssh/config"]);
-    assert_eq!(std::fs::read_to_string(ssh.join("config")).unwrap(), config);
-    assert_eq!(app.service.state()["keys"].as_array().unwrap().len(), 2, "the vault keeps the key of a deleted host");
+    // What goes through it finds it under its new name; it is not added again.
+    let done = app.ui("import.apply", json!({ "items": [0, 1] })).await;
+    assert_eq!((&done["added"], &done["warnings"]), (&json!(1), &json!(["gate：已导入为 front，已跳过"])));
+    assert_eq!(jump_of("inner"), id("front"));
+    rename("inner", "deep", "192.0.2.5", id("front")).await;
+    assert_eq!(scan().await, ["gate true front", "inner true deep"]);
 
-    // A key goes with its files; one that is gone already is no failure.
-    write(".ssh/a", mine);
-    write(".ssh/a.pub", public);
-    app.ui("key.files", json!({ "id": made })).await;
-    std::fs::remove_file(ssh.join("a.pub")).unwrap();
-    assert_eq!(app.ui("key.delete", json!({ "id": made, "files": true })).await, json!({ "left": [] }));
-    assert!(!ssh.join("a").exists());
-    assert_eq!(app.service.state()["keys"].as_array().unwrap().len(), 1);
+    // The same address behind no jump host is another machine.
+    let other = "Host direct\n HostName 192.0.2.5\n User me\n";
+    std::fs::write(&config, format!("{jump}{inner}{other}")).unwrap();
+    assert_eq!(scan().await, ["gate true front", "inner true deep", "direct false -"]);
+
+    // Two copies: what is deleted here stays there, and can be imported again.
+    let before = std::fs::read_to_string(&config).unwrap();
+    app.ui("host.delete", json!({ "id": id("deep") })).await;
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+    assert_eq!(scan().await, ["gate true front", "inner false -", "direct false -"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn renames_a_key_and_nothing_else_of_it() {
+    let app = App::new().await;
+    let id = app.ui("key.generate", json!({ "name": "old" })).await["id"].clone();
+    let before = app.service.state()["keys"][0].clone();
+    for name in ["  ", "a\nb", &"x".repeat(65)] {
+        assert_eq!(app.refused("key.rename", json!({ "id": id, "name": name })).await, "name");
+    }
+    assert_eq!(app.refused("key.rename", json!({ "id": "none", "name": "new" })).await, "missing");
+    assert_eq!(app.service.state()["keys"][0], before);
+    app.ui("key.rename", json!({ "id": id, "name": " 新 名字 " })).await;
+    let mut after = before;
+    after["name"] = json!("新 名字");
+    assert_eq!(app.service.state()["keys"][0], after);
 }
 
 /// A key for a git server goes from one computer to the next: found in the SSH

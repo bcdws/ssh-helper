@@ -1,6 +1,7 @@
 //! Hosts to import: what `~/.ssh/config` says, on Windows and in the WSL
 //! distributions that are running. Nothing here is ever written.
 
+use crate::vault::Host;
 use std::path::{Path, PathBuf};
 
 const INCLUDE_DEPTH: usize = 8;
@@ -189,6 +190,27 @@ pub fn scan(home: &Home) -> Vec<Found> {
             }
         })
         .collect()
+}
+
+fn is_at(found: &Found, host: &Host) -> bool {
+    found.host.eq_ignore_ascii_case(&host.host) && found.port == host.port && found.user == host.user
+}
+
+/// The saved host that `found` is reached through: the one of that name, or
+/// the one it became when it was given another name here.
+pub fn through<'a>(hosts: &'a [Host], found: &Found, all: &[Found]) -> Option<&'a Host> {
+    let jump = found.jump.as_ref()?;
+    hosts.iter().find(|host| host.alias == *jump).or_else(|| {
+        let place = all.iter().find(|other| other.source == found.source && other.alias == *jump)?;
+        hosts.iter().find(|host| is_at(place, host))
+    })
+}
+
+/// Whether both are the same machine, whatever they are called. One address
+/// behind two jump hosts is two machines.
+pub fn is_same(hosts: &[Host], host: &Host, found: &Found, all: &[Found]) -> bool {
+    let through = through(hosts, found, all).map(|jump| &jump.id);
+    is_at(found, host) && host.jump_id.as_ref() == through && found.jump.is_some() == through.is_some()
 }
 
 /// This user's own home directory.

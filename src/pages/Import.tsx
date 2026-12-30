@@ -63,7 +63,7 @@ export function Import(props: { onClose: () => void }) {
           {(host) => (
             <Checkbox
               label={host().alias}
-              detail={host().site ? `代码网站，只导入密钥 · ${host().source}${host().exists ? " · 密钥已保存" : ""}` : `${host().user}@${host().host}:${host().port} · ${host().source}${host().jump ? ` · 经 ${host().jump}` : ""}${host().exists ? " · 已有同名主机" : ""}`}
+              detail={host().site ? `代码网站，只导入密钥 · ${host().source}${host().exists ? " · 密钥已保存" : ""}` : `${host().user}@${host().host}:${host().port} · ${host().source}${host().jump ? ` · 经 ${host().jump}` : ""}${host().savedAs ? ` · 已导入为 ${host().savedAs}` : host().exists ? " · 已有同名主机" : ""}`}
               checked={chosen().has(host().index)}
               disabled={host().exists}
               onChange={(on) => choose(host().index, on)}

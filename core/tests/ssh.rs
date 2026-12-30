@@ -5,7 +5,7 @@ mod common;
 use common::{Pins, Sshd, free_port};
 use ssh_core::errors::Code;
 use ssh_core::keys;
-use ssh_core::pool::{Auth, Connection, Outcome, Pool, Request};
+use ssh_core::pool::{Auth, Connection, Outcome, Pool, Request, Target};
 use ssh_core::transfer::{self, Direction, Transfer};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -62,6 +62,20 @@ async fn runs_commands_over_one_connection() {
     let status = bench.pool.status("h1").unwrap();
     assert_eq!((status.state, status.connects), ("ready", 1));
     assert_eq!(bench.pins.pinned.lock().unwrap().len(), 1, "the host key is remembered once");
+
+    // Another name is the same connection, and the one its errors use from then on.
+    connection.note_failure("ssh_run", Code::Error, "on \"local\"");
+    let renamed = bench.pool.connection(Target { alias: "renamed".into(), ..bench.sshd.target() });
+    assert!(Arc::ptr_eq(&renamed, &connection));
+    assert!(bench.pool.status("h1").unwrap().last_failure.is_none());
+    let lost = {
+        let connection = connection.clone();
+        tokio::spawn(async move { connection.exec(Request::new("sleep 7")).await.unwrap_err() })
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    bench.sshd.drop_connections();
+    let lost = lost.await.unwrap();
+    assert!(lost.message.starts_with("ssh host \"renamed\" ("), "{}", lost.message);
 
     let big = run(&connection, "seq 1 400000").await;
     let (text, cut) = big.stdout.text(32768);

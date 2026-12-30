@@ -109,6 +109,7 @@ test("imports the hosts chosen from the SSH config", async () => {
   await app.press("role:button[导入…]");
   await app.waitFor("代码网站，只导入密钥 · Windows、WSL Ubuntu");
   expect(app.shows("代码网站，只导入密钥 · WSL Ubuntu · 密钥已保存")).toBe(true);
+  expect(app.shows("deploy@192.0.2.21:2222 · Windows · 经 bastion · 已导入为 db-1")).toBe(true);
   await app.press("github.com");
   await app.press("role:button[导入 3 项]");
   await app.waitFor("已导入 2 台主机、1 把代码网站的密钥");
@@ -126,44 +127,35 @@ test("hides a host from the AI and shows it again, from the list", async () => {
   await app.waitFor("text:对 AI 隐藏", { state: "gone" });
 });
 
-test("deletes a host, and its key's files here only when ticked", async () => {
+test("deletes only what is saved here, after saying so", async () => {
   const app = await launch();
-  const ask = async (alias: string) => {
-    await app.press(`label:${alias} 的更多操作`);
-    await app.press("text:删除…");
-    await app.waitFor(`删除 ${alias}？`);
-  };
-  await ask("legacy");
-  expect(app.shows("text:/密钥文件/")).toBe(false);
-  await app.press("role:button[删除]");
-  await app.waitFor("label:legacy 的更多操作", { state: "gone" });
-  await ask("db-1");
-  await app.waitFor("同时删除本机的密钥文件");
-  await app.press("role:button[删除]");
-  await app.waitFor("label:db-1 的更多操作", { state: "gone" });
-  expect(app.shows("text:/没能删除/")).toBe(false);
-  await ask("web-1");
-  await app.waitFor("WSL Ubuntu  /home/me/.ssh/deploy");
-  expect(app.shows("text:/还在用这些文件/")).toBe(false);
-  await app.press("同时删除本机的密钥文件");
-  await app.waitFor("text:/SSH 配置里的 web-1、staging 还在用这些文件/");
-  await app.press("role:button[删除]");
-  await app.waitFor("没能删除 /home/me/.ssh/deploy，请手动删除");
-  expect(app.shows("label:web-1 的更多操作")).toBe(false);
-});
-
-test("deletes a key after saying what is lost", async () => {
-  const app = await launch();
-  await app.press("role:tab[密钥]");
-  await app.press("role:button[删除 ops-2024]");
-  await app.waitFor("本机的 ~/.ssh 里没有找到这把密钥的文件。");
+  await app.press("label:web-1 的更多操作");
+  await app.press("text:删除…");
+  await app.waitFor("只删除这里的记录，不影响服务器和本机的 SSH 配置。密钥仍留在保险库里。");
   await app.press("role:button[取消]");
+  await app.press("label:web-1 的更多操作");
+  await app.press("text:删除…");
+  await app.press("role:button[删除]");
+  await app.waitFor("label:web-1 的更多操作", { state: "gone" });
+  await app.press("role:tab[密钥]");
   await app.press("role:button[删除 github]");
-  await app.press("同时删除本机的密钥文件");
-  await app.waitFor("text:/就找不回来了/");
+  await app.waitFor("text:/本机 ~\\/.ssh 里的密钥文件和以前导出的备份不受影响/");
   await app.press("role:button[删除]");
   await app.waitFor("role:button[删除 github]", { state: "gone" });
   expect(app.shows("role:button[删除 ops-2024]")).toBe(true);
+});
+
+test("renames a key", async () => {
+  const app = await launch();
+  await app.press("role:tab[密钥]");
+  await app.press("role:button[给 github 改名]");
+  await app.clear("label:名称");
+  await app.press("role:button[保存]");
+  await app.waitFor("请输入名称");
+  await app.type("label:名称", "GitHub 个人");
+  await app.submit("label:名称");
+  await app.waitFor("role:button[给 GitHub 个人 改名]");
+  expect(app.shows("给密钥改名")).toBe(false);
 });
 
 test("asks for a private key's passphrase when it needs one", async () => {
