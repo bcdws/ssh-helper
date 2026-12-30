@@ -2,9 +2,11 @@
 import type { JSX } from "nsh";
 import { signal, Text, View } from "nsh";
 import { TitleBar } from "nsh/base";
-import { call, codeOf, coreFault, coreState, reason, restart, vault } from "../core/store";
+import { call, coreFault, coreState, reason, restart, vault } from "../core/store";
 import { Button, Field, Icon, Spinner } from "../ui";
+import { installing } from "../core/updates";
 import { Restore } from "./Backup";
+import { createProof, ProofField } from "./Proof";
 
 function Panel(props: { title: string; help: string; children: JSX.Element }) {
   return (
@@ -23,42 +25,27 @@ function Panel(props: { title: string; help: string; children: JSX.Element }) {
   );
 }
 
-/** Asks for the master password and opens the vault. */
+/** Opens the vault with the master password or the PIN. */
 export function UnlockForm(props: { autoFocus?: boolean }) {
-  const password = signal("");
-  const error = signal<string | null>(null);
-  const refused = signal(0);
+  const proof = createProof();
   const busy = signal(false);
   const unlock = async () => {
     if (busy()) return;
-    if (!password()) return error.set("请输入主密码");
+    const given = proof.read();
+    if (!given) return;
     busy.set(true);
     try {
-      await call("vault.unlock", { password: password() });
-      password.set("");
-      error.set(null);
+      await call("vault.unlock", given);
+      proof.edit("");
     } catch (failure) {
-      error.set(reason(failure));
-      if (codeOf(failure) === "bad_password") refused.update((times) => times + 1);
+      proof.refuse(failure);
     } finally {
       busy.set(false);
     }
   };
   return (
     <View class="gap-4">
-      <Field
-        label="主密码"
-        masked
-        autoFocus={props.autoFocus}
-        value={password()}
-        onChange={(value) => {
-          password.set(value);
-          error.set(null);
-        }}
-        error={error()}
-        refused={refused()}
-        onSubmit={unlock}
-      />
+      <ProofField proof={proof} autoFocus={props.autoFocus} onSubmit={unlock} eager />
       <Button variant="primary" onPress={unlock} loading={busy()}>
         解锁
       </Button>
@@ -117,7 +104,12 @@ export function Gate() {
     <View class="flex-1 bg-background">
       <TitleBar class="h-12" />
       <View class="flex-1 items-center justify-center pb-12">
-        <If when={!coreFault()} else={
+        <If when={installing()}>
+          <Panel title="正在更新" help="完成后会自动重新打开。">
+            <Spinner />
+          </Panel>
+        </If>
+        <If when={!installing() && !coreFault()} else={
           <Panel title="后台没有运行" help={coreFault() ?? ""}>
             <Button variant="primary" onPress={restart}>重新启动</Button>
           </Panel>

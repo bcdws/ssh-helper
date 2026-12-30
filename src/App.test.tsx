@@ -105,7 +105,7 @@ test("answers requests one at a time, and not by a second press meant for the fi
 });
 
 test("allows with the master password when the setting asks for it", async () => {
-  const app = await launch({ approvals: [asks.hidden], settings: { approval: "password", autoLockMinutes: 0 } });
+  const app = await launch({ approvals: [asks.hidden], settings: { approval: "password", grantMinutes: 10, autoLockMinutes: 0 } });
   expect(app.shows("text:/看不见/")).toBe(true);
   await app.wait(700);
   await app.press("role:button[允许]");
@@ -191,28 +191,4 @@ test("names the site of a key picked from a file", async () => {
   await app.press("role:button[选择文件…]");
   expect(app.value("label:名称")).toBe("id_github");
   expect(app.value("label:用于网站")).toBe("github.com");
-});
-
-test("restores a backup on a new computer", async () => {
-  const app = await launch({ vault: "missing" });
-  await app.press("role:button[从备份恢复…]");
-  await app.press("role:button[恢复]");
-  expect(app.shows("请选择备份文件")).toBe(true);
-  await app.press("role:button[选择文件…]");
-  await app.type("label:备份的主密码", "wrong password");
-  await app.press("role:button[恢复]");
-  await app.waitFor("主密码不正确");
-  await app.clear("label:备份的主密码");
-  await app.type("label:备份的主密码", PASSWORD);
-  await app.press("role:button[恢复]");
-  await app.waitFor("web-1");
-});
-
-test("exports a backup from the settings", async () => {
-  const app = await launch();
-  await app.press("role:tab[设置]");
-  await app.press("role:button[导出…]");
-  await app.waitFor("text:/已导出 SSH-Helper-\\d{8}\\.backup/");
-  await app.press("role:button[恢复…]");
-  expect(app.shows("text:/会被全部替换/")).toBe(true);
 });

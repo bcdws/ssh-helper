@@ -25,6 +25,8 @@ export const keys = () => state()?.keys ?? [];
 export const approvals = () => state()?.approvals ?? [];
 export const activity = () => state()?.activity ?? [];
 export const settings = () => state()?.settings ?? null;
+export const pinDigits = () => state()?.pinDigits ?? null;
+export const pinSet = () => state()?.pinSet ?? false;
 export const server = () => state()?.server ?? null;
 /** Requests someone waits for. */
 export const waiting = computed(() => approvals().filter((entry) => entry.waiting));
@@ -35,6 +37,7 @@ let connect: Connect | null = null;
 let link: Link | null = null;
 let last = 0;
 const pending = new Map<number, Pending>();
+let ended: (() => void) | null = null;
 
 function gone(message: string) {
   link = null;
@@ -42,6 +45,7 @@ function gone(message: string) {
   fault.update((known) => known ?? message);
   for (const call of pending.values()) call.reject(new CoreError("gone", message));
   pending.clear();
+  ended?.();
 }
 
 function receive(line: string) {
@@ -75,6 +79,18 @@ export function restart() {
   } catch (error) {
     gone(`后台核心无法启动：${error instanceof Error ? error.message : String(error)}`);
   }
+}
+
+/** Ends the core, and waits until its program is free to be replaced. `restart` starts it again. */
+export function stop(): Promise<void> {
+  if (!link) return Promise.resolve();
+  const done = new Promise<void>((resolve) => {
+    ended = resolve;
+  });
+  link.close();
+  return done.finally(() => {
+    ended = null;
+  });
 }
 
 export function call<M extends keyof Methods>(method: M, params: Methods[M][0]): Promise<Methods[M][1]> {

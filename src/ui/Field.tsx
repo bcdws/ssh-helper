@@ -38,6 +38,8 @@ export function Field(props: {
   multiline?: boolean;
   mono?: boolean;
   digits?: boolean;
+  /** Shown to be read and copied. */
+  readOnly?: boolean;
   /** The label is only spoken: the row around it shows it. */
   bare?: boolean;
   autoFocus?: boolean;
@@ -65,6 +67,7 @@ export function Field(props: {
         placeholder={props.placeholder}
         masked={props.masked && !revealed()}
         multiline={props.multiline}
+        readonly={props.readOnly}
         autoFocus={props.autoFocus}
         autoCorrect={false}
         autoCapitalize="none"

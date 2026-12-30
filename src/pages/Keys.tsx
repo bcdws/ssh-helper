@@ -1,8 +1,8 @@
 import { signal, Text, View } from "nsh";
 import { files, fileName } from "../core/files";
 import { call, codeOf, keys, reason } from "../core/store";
-import type { Key } from "../core/types";
-import { Button, Card, confirm, CopyButton, Dialog, Empty, Field, IconButton, notify, Page } from "../ui";
+import type { Key, NewKeyKind } from "../core/types";
+import { Button, Card, Choice, confirm, CopyButton, Dialog, Empty, Field, IconButton, notify, Page } from "../ui";
 import { action } from "../ui/action";
 import { InstallKey } from "./InstallKey";
 
@@ -82,12 +82,20 @@ function ImportKey(props: { onClose: () => void }) {
   );
 }
 
+const KINDS: { value: NewKeyKind; title: string; tag?: string; detail: string }[] = [
+  { value: "ed25519", title: "Ed25519", tag: "推荐", detail: "安全、登录快、公钥很短。OpenSSH 6.5（2014 年）以后的系统和 GitHub 都支持。" },
+  { value: "rsa4096", title: "RSA 4096", detail: "兼容性最好，老服务器、路由器和云平台都认。密钥长，生成要等几秒，登录稍慢。" },
+  { value: "ecdsa256", title: "ECDSA P-256", detail: "又短又快，适合只接受 NIST 曲线的合规环境。没有这种要求就选 Ed25519。" },
+  { value: "rsa2048", title: "RSA 2048", detail: "只给不接受更长 RSA 的老设备用。目前仍然安全，但余量最小。" },
+];
+
 function GenerateKey(props: { onClose: () => void }) {
   const name = signal("");
+  const kind = signal<NewKeyKind>("ed25519");
   const failure = signal<string | null>(null);
   const create = action(async () => {
     if (!name().trim()) return failure.set("请输入名称");
-    await call("key.generate", { name: name().trim() });
+    await call("key.generate", { name: name().trim(), kind: kind() });
     props.onClose();
     notify("ok", "已生成。把公钥加到服务器的 authorized_keys 后就能登录");
   });
@@ -96,7 +104,7 @@ function GenerateKey(props: { onClose: () => void }) {
       open
       onClose={props.onClose}
       title="生成密钥"
-      description="生成一对 Ed25519 密钥，私钥只保存在这里。"
+      description="私钥只保存在这里，公钥可以随时复制。"
       footer={
         <>
           <Button onPress={props.onClose}>取消</Button>
@@ -107,6 +115,7 @@ function GenerateKey(props: { onClose: () => void }) {
       }
     >
       <Field label="名称" value={name()} onChange={name.set} error={failure()} autoFocus onSubmit={create.start} />
+      <Choice label="类型" options={KINDS} value={kind()} onChange={kind.set} />
     </Dialog>
   );
 }

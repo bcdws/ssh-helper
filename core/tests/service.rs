@@ -224,6 +224,24 @@ async fn a_locked_vault_asks_to_be_unlocked() {
     app.ui("approval.answer", answer(json!(PASSWORD))).await;
     assert!(call.await.unwrap().0.ends_with("hi\n"));
 
+    // A PIN does here, and the wrong one does not.
+    assert_eq!(app.refused("vault.setPin", json!({ "password": "wrong password", "pin": "4829" })).await, "bad_password");
+    app.ui("vault.setPin", json!({ "password": PASSWORD, "pin": "4829" })).await;
+    let call = client.start("ssh_run", json!({ "host": "box", "command": "echo pin" }));
+    let id = app.approvals(1).await[0]["id"].clone();
+    assert_eq!(app.refused("approval.answer", json!({ "id": id, "approve": true, "pin": "4820" })).await, "bad_pin");
+    app.ui("approval.answer", json!({ "id": id, "approve": true, "pin": "4829" })).await;
+    assert!(call.await.unwrap().0.ends_with("pin\n"));
+    // Also to open the vault again.
+    app.ui("vault.lock", json!({})).await;
+    assert_eq!((&app.service.state()["pinDigits"], &app.service.state()["settings"]), (&json!(4), &Value::Null));
+    app.ui("vault.unlock", json!({ "pin": "4829" })).await;
+    // It stands in for the master password nowhere else.
+    assert_eq!(app.refused("settings.save", json!({ "approval": "off", "pin": "4829" })).await, "need_password");
+    assert_eq!(app.refused("settings.save", json!({ "approval": "off", "password": "4829" })).await, "bad_password");
+    app.ui("vault.clearPin", json!({})).await;
+    assert_eq!(app.service.state()["pinDigits"], Value::Null);
+
     // Asking less needs the master password; asking more does not.
     assert_eq!(app.refused("settings.save", json!({ "approval": "off" })).await, "need_password");
     app.ui("settings.save", json!({ "approval": "off", "password": PASSWORD })).await;
@@ -235,6 +253,43 @@ async fn a_locked_vault_asks_to_be_unlocked() {
     app.approvals(1).await;
     app.ui("vault.lock", json!({})).await;
     assert!(call.await.unwrap().1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_can_cover_what_follows() {
+    let Some(sshd) = sshd() else { return };
+    let app = App::new().await;
+    app.add_host(&sshd, "box", false).await;
+    let (client, other) = (app.client().await, app.client().await);
+    // Being asked less often takes the master password as well.
+    for less in [json!({ "approval": "once" }), json!({ "grantMinutes": 60 })] {
+        assert_eq!(app.refused("settings.save", less).await, "need_password");
+    }
+    assert_eq!(app.refused("settings.save", json!({ "grantMinutes": 0 })).await, "invalid");
+    assert_eq!(app.refused("settings.save", json!({ "grantMinutes": 100_000, "password": PASSWORD })).await, "invalid");
+    app.ui("settings.save", json!({ "approval": "once", "grantMinutes": 60, "password": PASSWORD })).await;
+
+    let run = json!({ "host": "box", "command": "echo hi" });
+    let call = client.start("ssh_run", run.clone());
+    let id = app.approvals(1).await[0]["id"].clone();
+    app.ui("approval.answer", json!({ "id": id, "approve": true, "remember": true })).await;
+    assert!(call.await.unwrap().0.ends_with("hi\n"));
+    // The same session goes on; another one is asked about.
+    assert!(client.call("ssh_run", json!({ "host": "box", "command": "echo more" })).await.0.ends_with("more\n"));
+    let call = other.start("ssh_run", run.clone());
+    let id = app.approvals(1).await[0]["id"].clone();
+    app.ui("approval.answer", json!({ "id": id, "approve": true })).await;
+    call.await.unwrap();
+    // Without "remember" the next one is asked about again.
+    let call = other.start("ssh_run", run.clone());
+    app.approvals(1).await;
+    call.abort();
+    app.approvals(0).await;
+    // Any change of the settings ends what was allowed.
+    app.ui("settings.save", json!({ "grantMinutes": 5 })).await;
+    let call = client.start("ssh_run", run);
+    app.approvals(1).await;
+    call.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -315,6 +370,9 @@ async fn hosts_and_keys_are_checked() {
     app.ui("host.delete", json!({ "id": second })).await;
     app.ui("host.delete", json!({ "id": first })).await;
 
+    assert_eq!(app.refused("key.generate", json!({ "name": "k", "kind": "dsa" })).await, "invalid");
+    app.ui("key.generate", json!({ "name": "old", "kind": "rsa2048" })).await;
+    assert_eq!(app.service.state()["keys"][0]["type"], "ssh-rsa");
     let key = app.ui("key.generate", json!({ "name": "k" })).await["id"].clone();
     let user = app.ui("host.save", host("c", json!({ "auth": "key", "keyId": key }))).await["id"].clone();
     assert_eq!(app.refused("key.delete", json!({ "id": key })).await, "in_use");
@@ -347,17 +405,24 @@ async fn a_backup_brings_a_git_key_to_another_computer() {
     assert_eq!((&key["file"], &key["sites"]), (&json!("github_key"), &json!(["github.com"])));
 
     let backup = old.dir.path().join("mine.backup");
-    old.ui("backup.save", json!({ "path": backup })).await;
+    let keys = old.ui("backup.keys", json!({})).await;
+    let (first, second) = (&keys["first"], &keys["second"]);
+    let save = |password: &str| json!({ "path": backup, "first": first, "second": second, "password": password });
+    assert_eq!(old.refused("backup.save", save("wrong password")).await, "bad_password");
+    assert!(!backup.exists());
+    old.ui("backup.save", save(PASSWORD)).await;
     let saved = std::fs::read_to_string(&backup).unwrap();
     assert!(!saved.contains("github") && !saved.contains("PRIVATE KEY"));
 
     // The next computer, already set up with another password.
     let new = App::new().await;
     new.ui("vault.changePassword", json!({ "current": PASSWORD, "next": "another password" })).await;
-    assert_eq!(new.refused("backup.restore", json!({ "path": new.dir.path().join("settings.json"), "password": PASSWORD })).await, "not_backup");
-    assert_eq!(new.refused("backup.restore", json!({ "path": backup, "password": "wrong password" })).await, "bad_password");
+    assert_eq!(new.refused("backup.restore", json!({ "path": new.dir.path().join("settings.json"), "first": first, "second": second })).await, "not_backup");
+    assert_eq!(new.ui("backup.look", json!({ "path": backup })).await, json!({ "keys": true }));
+    assert_eq!(new.ui("backup.look", json!({ "path": new.dir.path().join("vault.json") })).await, json!({ "keys": false }));
+    assert_eq!(new.refused("backup.restore", json!({ "path": backup, "first": first, "second": "not this one" })).await, "bad_backup_keys");
     assert!(new.service.state()["hosts"].as_array().unwrap().is_empty());
-    let kept = new.ui("backup.restore", json!({ "path": backup, "password": PASSWORD })).await["kept"].as_str().unwrap().to_string();
+    let kept = new.ui("backup.restore", json!({ "path": backup, "first": first, "second": second })).await["kept"].as_str().unwrap().to_string();
     assert!(new.dir.path().join(kept).exists(), "what was there before is kept");
     let state = new.service.state();
     assert_eq!((&state["vault"], &state["hosts"][0]["alias"]), (&json!("open"), &json!("web")));
@@ -405,6 +470,6 @@ async fn a_backup_brings_a_git_key_to_another_computer() {
     std::fs::write(broken.path().join("vault.json"), "{").unwrap();
     let service = Service::new(broken.path().into(), None);
     assert_eq!(service.state()["vault"], "corrupt");
-    service.handle("backup.restore", json!({ "path": backup, "password": PASSWORD })).await.unwrap();
+    service.handle("backup.restore", json!({ "path": backup, "first": first, "second": second })).await.unwrap();
     assert_eq!(service.state()["vault"], "open");
 }

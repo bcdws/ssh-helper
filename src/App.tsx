@@ -3,6 +3,7 @@ import { effect, signal, View } from "nsh";
 import { Application, Tray, Window } from "nsh/desktop";
 import { ApprovalWindow } from "./ApprovalWindow";
 import { call, vault, waiting } from "./core/store";
+import { startChecking, update, updateShown } from "./core/updates";
 import { Gate } from "./pages/Gate";
 import { Shell } from "./Shell";
 import trayIcon from "./tray.svg";
@@ -26,6 +27,7 @@ export function App() {
     Window.get("main")?.focus();
   };
   Application.on("reopen", show);
+  void startChecking();
   effect(() => {
     const count = waiting().length;
     const open = vault() === "open";
@@ -36,6 +38,7 @@ export function App() {
       menu: [
         { label: "打开 SSH Helper", onSelect: show },
         { label: "锁定", disabled: !open, onSelect: () => void call("vault.lock", {}).catch(() => {}) },
+        ...(open && update() ? [{ label: `更新到 ${update()!.version}…`, onSelect: () => (updateShown.set(true), show()) }] : []),
         { type: "separator" },
         { label: "退出", onSelect: () => Application.quit() },
       ],

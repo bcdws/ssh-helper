@@ -1,11 +1,11 @@
 import { cleanup, createMotion, Scroll, signal, Text, View } from "nsh";
 import { approvals, call, codeOf, reason, settings } from "../core/store";
+import { span } from "../core/text";
 import type { Approval } from "../core/types";
-import { Button, Empty, Field, Notice, Page } from "../ui";
+import { Button, Empty, Notice, Page } from "../ui";
 import { UnlockForm } from "./Gate";
+import { createProof, ProofField } from "./Proof";
 
-/** Minutes the longer answer covers. */
-const LONGER = 10;
 /** A second press meant for the request before must not answer this one. */
 const SETTLE = 600;
 
@@ -14,9 +14,8 @@ const VERB: Record<string, string> = { ssh_run: "执行命令", ssh_transfer: "�
 /** One request and its answer. Made anew for each request. */
 export function Request(props: { entry: Approval }) {
   const { id, kind } = props.entry;
-  const password = signal("");
+  const proof = createProof();
   const error = signal<string | null>(null);
-  const refused = signal(0);
   const busy = signal(false);
   const settled = signal(false);
   const timer = setTimeout(() => settled.set(true), SETTLE);
@@ -24,16 +23,21 @@ export function Request(props: { entry: Approval }) {
   const arriving = createMotion({ enter: { keyframes: { opacity: [0, 1], translateY: [8, 0] }, duration: 220, easing: "easeOut" } });
   const guarded = () => settings()?.approval === "password";
 
-  const answer = async (approve: boolean, minutes = 0) => {
+  /** The setting makes the longer answer the usual one. */
+  const lasting = () => settings()?.approval === "once";
+  const time = () => span(settings()?.grantMinutes ?? 10);
+
+  const answer = async (approve: boolean, remember = false) => {
     if (busy() || !settled()) return;
-    if (approve && guarded() && !password()) return error.set("请输入主密码");
+    const given = approve && guarded() ? proof.read() : {};
+    if (!given) return;
     busy.set(true);
     try {
-      await call("approval.answer", { id, approve, minutes, password: password() || undefined });
+      await call("approval.answer", { id, approve, remember, ...given });
     } catch (failure) {
       if (codeOf(failure) === "gone") return;
-      error.set(reason(failure));
-      if (codeOf(failure) === "bad_password") refused.update((times) => times + 1);
+      if (guarded()) proof.refuse(failure);
+      else error.set(reason(failure));
     } finally {
       busy.set(false);
     }
@@ -76,17 +80,7 @@ export function Request(props: { entry: Approval }) {
         }
       >
         <If when={guarded()}>
-          <Field
-            label="主密码"
-            masked
-            value={password()}
-            onChange={(value) => {
-              password.set(value);
-              error.set(null);
-            }}
-            refused={refused()}
-            onSubmit={() => answer(true)}
-          />
+          <ProofField proof={proof} onSubmit={() => answer(true)} />
         </If>
         <If when={error()}>
           <Text class="text-xs text-destructive">{error()}</Text>
@@ -95,11 +89,11 @@ export function Request(props: { entry: Approval }) {
           <Button onPress={() => answer(false)} disabled={!settled()}>
             拒绝
           </Button>
-          <Button variant="outline" onPress={() => answer(true, LONGER)} disabled={!settled()}>
-            {`${LONGER} 分钟内都允许`}
+          <Button variant="outline" onPress={() => answer(true, !lasting())} disabled={!settled()}>
+            {lasting() ? "只允许这次" : `${time()}内都允许`}
           </Button>
-          <Button variant="primary" onPress={() => answer(true)} disabled={!settled()} loading={busy()}>
-            允许
+          <Button variant="primary" onPress={() => answer(true, lasting())} disabled={!settled()} loading={busy()}>
+            {lasting() ? `允许，${time()}内不再问` : "允许"}
           </Button>
         </View>
       </If>

@@ -2,12 +2,14 @@
 import { signal, Text, View } from "nsh";
 import { Tab, Tabs, TitleBar } from "nsh/base";
 import { approvals, call, server } from "./core/store";
+import { update, updateShown } from "./core/updates";
 import { Activity } from "./pages/Activity";
 import { Approvals } from "./pages/Approvals";
 import { Clients } from "./pages/Clients";
 import { Hosts } from "./pages/Hosts";
 import { Keys } from "./pages/Keys";
 import { Settings } from "./pages/Settings";
+import { Update } from "./pages/Update";
 import { Button, Dot, Icon, type IconName } from "./ui";
 import { action } from "./ui/action";
 import { focusRing } from "./ui/tokens";
@@ -66,6 +68,13 @@ function Sidebar() {
             {server()?.running ? `服务运行中 ${server()?.port}` : "服务没有运行"}
           </Text>
         </View>
+        <If when={update()}>
+          {(next) => (
+            <Button icon="download" variant="outline" onPress={() => updateShown.set(true)}>
+              {`更新到 ${next().version}…`}
+            </Button>
+          )}
+        </If>
         <Button icon="lock" onPress={lock.start} loading={lock.busy()}>
           锁定
         </Button>
@@ -84,6 +93,7 @@ export function Shell() {
           return <View />;
         })()}
       </View>
+      {updateShown() && update() ? <Update /> : null}
     </View>
   );
 }

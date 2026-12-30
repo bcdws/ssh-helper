@@ -46,7 +46,7 @@ async fn serve(server: PasswordServer) -> u16 {
     let method = if server.interactive { MethodKind::KeyboardInteractive } else { MethodKind::Password };
     let mut methods = MethodSet::empty();
     methods.push(method);
-    let key: PrivateKey = ssh_core::keys::parse(&ssh_core::keys::generate("host").unwrap().private_key, None).unwrap();
+    let key: PrivateKey = ssh_core::keys::parse(&ssh_core::keys::generate("host", Default::default()).unwrap().private_key, None).unwrap();
     let mut config = server::Config::default();
     config.keys = vec![key];
     config.methods = methods;
@@ -122,7 +122,7 @@ async fn goes_through_jump_hosts() {
     assert_eq!(again.await, "back\n");
 
     // A bastion with another key is refused, and the message does not name it.
-    let other = ssh_core::keys::generate("x").unwrap().public_key.rsplit_once(' ').unwrap().0.to_string();
+    let other = ssh_core::keys::generate("x", Default::default()).unwrap().public_key.rsplit_once(' ').unwrap().0.to_string();
     pool.close("h1");
     let known = pins.pinned.lock().unwrap().iter().find(|(id, _)| id == "bastion").unwrap().1.clone();
     pool.connection(through(Some(known))).connect().await.unwrap();

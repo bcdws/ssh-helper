@@ -1,9 +1,12 @@
 export { Button, IconButton } from "./Button";
+export { Choice } from "./Choice";
+export { Digits } from "./Digits";
 export { confirm, Dialog } from "./Dialog";
 export { Field } from "./Field";
 export { Icon } from "./Icon";
 export type { IconName } from "./Icon";
 export { MoreMenu } from "./Menu";
+export { Progress } from "./Progress";
 export { Select } from "./Select";
 export { Spinner } from "./Spinner";
 export { Badge, Card, Code, CopyButton, Dot, Empty, Notice, Page, Row, Section } from "./Surface";

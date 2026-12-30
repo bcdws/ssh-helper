@@ -3,6 +3,8 @@ import type { Connect } from "../core/link";
 import type { Activity, Approval, CoreState, Host, Key } from "../core/types";
 
 export const PASSWORD = "correct horse";
+export const PIN = "482913";
+export const BACKUP_KEYS = { first: "K7QM2-XPA9R-TDHW4-C8N3V", second: "3FJ6Z-B0YES-M5T9G-WQ2KD" };
 
 const HOST: Host = {
   id: "h1", alias: "web-1", host: "192.0.2.10", port: 22, user: "deploy", auth: "key", keyId: "k1", jumpId: null,
@@ -26,6 +28,8 @@ export const sample = (): CoreState => ({
   vault: "open",
   server: { port: 7319, running: true, error: null, clients: ["claude-code", "codex"] },
   approvals: [],
+  pinDigits: null,
+  pinSet: false,
   hosts: [
     HOST,
     { ...HOST, id: "bastion", alias: "bastion", host: "192.0.2.1", auth: "agent", keyId: null, remark: "", hidden: true, state: "idle", running: 0 },
@@ -37,7 +41,7 @@ export const sample = (): CoreState => ({
   ],
   keys: [KEY, { ...KEY, id: "k2", name: "ops-2024", type: "ssh-rsa", usedBy: [] },
     { ...KEY, id: "k3", name: "github", usedBy: [], file: "id_github", sites: ["github.com"] }],
-  settings: { approval: "ask", autoLockMinutes: 0 },
+  settings: { approval: "ask", grantMinutes: 10, autoLockMinutes: 0 },
   activity: [
     event(6, { state: "running", text: "docker compose logs --tail 200 api", durationMs: null }),
     event(5, { state: "waiting", text: "systemctl restart nginx", durationMs: null }),
@@ -66,7 +70,7 @@ export function fakeCore(initial: Partial<CoreState>): Connect {
     const tell = (message: unknown) => events.line(JSON.stringify(message));
     const change = (part: Partial<CoreState>) => {
       state = { ...state, ...part };
-      tell({ event: "state", data: state.vault === "open" ? state : { ...state, hosts: [], keys: [], settings: null, activity: [] } });
+      tell({ event: "state", data: state.vault === "open" ? state : { ...state, hosts: [], keys: [], settings: null, activity: [], pinSet: false } });
     };
     const fail = (code: string, message: string) => {
       throw { code, message };
@@ -75,14 +79,27 @@ export function fakeCore(initial: Partial<CoreState>): Connect {
       if (!password) fail("need_password", "请输入主密码");
       if (password !== PASSWORD) fail("bad_password", "主密码不正确");
     };
+    let tries = 5;
+    const prove = ({ password, pin }: { password?: string; pin?: string }) => {
+      if (pin === undefined) return check(password);
+      if (pin === PIN) return void (tries = 5);
+      if (--tries) fail("bad_pin", `PIN 不正确，还可以试 ${tries} 次`);
+      change({ pinDigits: null });
+      fail("pin_off", "PIN 已停用，请输入主密码");
+    };
     // biome-ignore lint: the fake reads whatever the test sent
     const handle = (method: string, params: any): unknown => {
       const host = (id: string, part: Partial<Host>) => change({ hosts: state.hosts.map((one) => (one.id === id ? { ...one, ...part } : one)) });
       switch (method) {
         case "vault.create":
           return change({ vault: "open", hosts: [], keys: [], activity: [] });
-        case "vault.unlock":
+        case "vault.setPin":
           check(params.password);
+          return change({ pinDigits: params.pin.length, pinSet: true });
+        case "vault.clearPin":
+          return change({ pinDigits: null, pinSet: false });
+        case "vault.unlock":
+          prove(params);
           return change({ vault: "open", approvals: state.approvals.filter((entry) => entry.kind !== "unlock") });
         case "vault.lock":
           return change({ vault: "locked", approvals: [] });
@@ -105,7 +122,7 @@ export function fakeCore(initial: Partial<CoreState>): Connect {
           if (!params.passphrase) fail("key_needs_passphrase", "这个私钥有口令，请输入");
           return change({ keys: [...state.keys, { ...KEY, id: String(++next), name: params.name, usedBy: [] }] });
         case "key.generate":
-          return change({ keys: [...state.keys, { ...KEY, id: String(++next), name: params.name, usedBy: [] }] });
+          return change({ keys: [...state.keys, { ...KEY, id: String(++next), name: params.name, type: params.kind, usedBy: [] }] });
         case "import.scan":
           return [
             { index: 0, source: "Windows", alias: "web-1", host: "192.0.2.10", port: 22, user: "deploy", jump: null, site: false, exists: true },
@@ -125,19 +142,29 @@ export function fakeCore(initial: Partial<CoreState>): Connect {
           if (params.config !== plan(params).config) fail("changed", "SSH 配置刚刚变了，请再确认一次");
           installed.add(`${params.place}/${params.file}`);
           return {};
+        case "backup.keys":
+          return BACKUP_KEYS;
         case "backup.save":
-          return {};
+          return check(params.password);
+        case "backup.look":
+          return { keys: !params.path.includes("old") };
         case "backup.restore":
-          check(params.password);
+          if (params.path.includes("old")) check(params.password);
+          else if (params.first !== BACKUP_KEYS.first || params.second !== BACKUP_KEYS.second) fail("bad_backup_keys", "两段密钥与这个备份不匹配");
           return (change({ ...sample() }), { kept: state.vault === "missing" ? null : "vault.old.json" });
-        case "approval.answer":
-          if (params.approve && state.settings?.approval === "password") check(params.password);
-          return change({ approvals: state.approvals.filter((entry) => entry.id !== params.id) });
+        case "approval.answer": {
+          if (params.approve && state.settings?.approval === "password") prove(params);
+          const { client, alias } = state.approvals.find((entry) => entry.id === params.id)!;
+          // An answer that lasts covers what else that session waits for there.
+          const same = (entry: Approval) => params.approve && params.remember && entry.client === client && entry.alias === alias;
+          return change({ approvals: state.approvals.filter((entry) => entry.id !== params.id && !same(entry)) });
+        }
         case "activity.clear":
           return change({ activity: [] });
         case "settings.save":
-          if (params.approval === "off") check(params.password);
-          return change({ settings: { approval: params.approval ?? state.settings!.approval, autoLockMinutes: params.autoLockMinutes ?? state.settings!.autoLockMinutes } });
+          if (["off", "once"].includes(params.approval) || params.grantMinutes > state.settings!.grantMinutes) check(params.password);
+          return change({ settings: { approval: params.approval ?? state.settings!.approval, grantMinutes: params.grantMinutes ?? state.settings!.grantMinutes,
+            autoLockMinutes: params.autoLockMinutes ?? state.settings!.autoLockMinutes } });
         case "token.get":
           return { token: "test-token" };
       }

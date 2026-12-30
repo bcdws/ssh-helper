@@ -1,7 +1,11 @@
 // What the core sends: see core/src/service.rs.
 
 export type AuthKind = "key" | "agent" | "password";
-export type ApprovalMode = "ask" | "password" | "off";
+/** `once`: an answer covers that session on that host for `grantMinutes`. */
+export type ApprovalMode = "ask" | "once" | "password" | "off";
+export type NewKeyKind = "ed25519" | "rsa4096" | "ecdsa256" | "rsa2048";
+/** The master password, or the PIN where that is enough. */
+export type Proof = { password: string } | { pin: string };
 
 export interface Host {
   id: string;
@@ -70,6 +74,8 @@ export interface Activity {
 
 export interface Settings {
   approval: ApprovalMode;
+  /** How long "do not ask again" lasts. */
+  grantMinutes: number;
   /** 0: never. */
   autoLockMinutes: number;
 }
@@ -78,6 +84,10 @@ export interface CoreState {
   vault: "missing" | "locked" | "open" | "corrupt";
   server: { port: number; running: boolean; error: string | null; clients: string[] };
   approvals: Approval[];
+  /** How many digits the PIN has; null while only the master password works. */
+  pinDigits: number | null;
+  /** A PIN is set, though it may not work now. */
+  pinSet: boolean;
   hosts: Host[];
   keys: Key[];
   settings: Settings | null;
@@ -132,27 +142,32 @@ export interface InstallOrder {
 /** The core's requests: parameters, then the result. */
 export interface Methods {
   "vault.create": [{ password: string }, object];
-  "vault.unlock": [{ password: string }, object];
+  "vault.unlock": [Proof, object];
   "vault.lock": [object, object];
   "vault.changePassword": [{ current: string; next: string }, object];
+  "vault.setPin": [{ password: string; pin: string }, object];
+  "vault.clearPin": [object, object];
   "host.save": [HostForm, { id: string }];
   "host.delete": [{ id: string }, object];
   "host.test": [{ id: string }, { ms: number }];
   "host.disconnect": [{ id: string }, object];
   "host.trust": [{ id: string; fingerprint: string }, object];
   "key.import": [{ name: string; text?: string; path?: string; passphrase?: string; sites?: string }, { id: string }];
-  "key.generate": [{ name: string }, { id: string }];
+  "key.generate": [{ name: string; kind: NewKeyKind }, { id: string }];
   "key.delete": [{ id: string }, object];
   "key.places": [object, { index: number; source: string }[]];
   "key.plan": [InstallOrder, InstallPlan];
   "key.install": [InstallOrder & { config: string; password: string }, object];
-  "backup.save": [{ path: string }, object];
-  "backup.restore": [{ path: string; password: string }, { kept: string | null }];
+  "backup.keys": [object, { first: string; second: string }];
+  "backup.save": [{ path: string; first: string; second: string; password: string }, object];
+  /** Whether it opens with two keys; else with a master password. */
+  "backup.look": [{ path: string }, { keys: boolean }];
+  "backup.restore": [{ path: string } & ({ first: string; second: string } | { password: string }), { kept: string | null }];
   "import.scan": [object, Found[]];
   "import.apply": [{ items: number[] }, { added: number; keys: number; warnings: string[] }];
-  "approval.answer": [{ id: number; approve: boolean; password?: string; minutes?: number }, object];
+  "approval.answer": [{ id: number; approve: boolean; remember?: boolean } & Partial<{ password: string; pin: string }>, object];
   "activity.clear": [object, object];
-  "settings.save": [{ approval?: ApprovalMode; autoLockMinutes?: number; password?: string }, object];
+  "settings.save": [{ approval?: ApprovalMode; grantMinutes?: number; autoLockMinutes?: number; password?: string }, object];
   "server.port": [{ port: number }, object];
   "server.restart": [object, object];
   "token.get": [object, { token: string }];

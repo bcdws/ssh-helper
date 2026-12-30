@@ -186,7 +186,7 @@ async fn failures_say_what_is_wrong() {
     assert_eq!(code(target).await, Code::HostUnreachable);
 
     let mut target = bench.sshd.target();
-    target.auth = Auth::Key(Arc::new(keys::parse(&keys::generate("other").unwrap().private_key, None).unwrap()));
+    target.auth = Auth::Key(Arc::new(keys::parse(&keys::generate("other", Default::default()).unwrap().private_key, None).unwrap()));
     target.auth_id = "k2".into();
     assert_eq!(code(target).await, Code::AuthFailed);
     assert!(bench.pins.pinned.lock().unwrap().is_empty(), "a failed login pins nothing");
@@ -211,7 +211,7 @@ async fn a_changed_host_key_is_refused() {
     let mut target = bench.sshd.target();
     target.pin = Some(pinned.clone());
     bench.pool.connection(target).connect().await.unwrap();
-    let other = keys::generate("x").unwrap().public_key.rsplit_once(' ').unwrap().0.to_string();
+    let other = keys::generate("x", Default::default()).unwrap().public_key.rsplit_once(' ').unwrap().0.to_string();
     let mut target = bench.sshd.target();
     target.pin = Some(other.clone());
     let failure = bench.pool.connection(target).connect().await.unwrap_err();

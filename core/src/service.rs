@@ -8,11 +8,11 @@ use crate::core::Core;
 use crate::errors::Code;
 use crate::hostkey::fingerprint_of;
 use crate::install::{self, InstallError, Order};
-use crate::keys::{self, KeyError};
+use crate::keys::{self, KeyError, NewKind};
 use crate::mcp::{Mcp, hash_token};
 use crate::pool::lock;
 use crate::sshconfig::{self, Found, Home};
-use crate::vault::{ApprovalMode, AuthKind, Contents, Host, Key, Site, VaultError, new_token, write_atomic};
+use crate::vault::{ApprovalMode, AuthKind, Contents, Host, Key, Opener, Site, VaultError, backup_has_keys, new_backup_keys, new_token, write_atomic};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,6 +22,8 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 pub const DEFAULT_PORT: u16 = 7319;
+/// Minutes "do not ask again" lasts at most.
+const GRANT_MAX: u32 = 480;
 const KEY_FILE_MAX: u64 = 64 * 1024;
 const BACKUP_MAX: u64 = 64 * 1024 * 1024;
 
@@ -147,6 +149,13 @@ struct PasswordForm {
     password: Zeroizing<String>,
 }
 
+/// The master password, or the PIN where that is enough.
+#[derive(Deserialize)]
+struct Proof {
+    password: Option<Zeroizing<String>>,
+    pin: Option<Zeroizing<String>>,
+}
+
 #[derive(Deserialize)]
 struct Id {
     id: String,
@@ -203,6 +212,14 @@ fn check_host(contents: &Contents, id: &str, form: &HostForm) -> Result<()> {
         next = host.jump_id.clone();
     }
     Ok(())
+}
+
+fn read_backup(path: &Path) -> Result<Vec<u8>> {
+    let unreadable = || wrong("backup_file", "无法读取这个文件");
+    if std::fs::metadata(path).map_err(|_| unreadable())?.len() > BACKUP_MAX {
+        return Err(VaultError::NotBackup.into());
+    }
+    std::fs::read(path).map_err(|_| unreadable())
 }
 
 fn read_key_file(path: &Path) -> Result<Zeroizing<String>> {
@@ -336,8 +353,10 @@ impl Service {
                 "clients": self.mcp.clients(),
             },
             "approvals": self.core.approvals.list(),
+            "pinDigits": vault.pin_digits(),
             "hosts": [],
             "keys": [],
+            "pinSet": false,
             "settings": null,
             "activity": [],
         });
@@ -352,6 +371,7 @@ impl Service {
                         "file": key.file, "sites": key.sites.iter().map(|site| site.alias.as_str()).collect::<Vec<_>>() })
                 })
                 .collect();
+            state["pinSet"] = json!(contents.pin.is_some());
             state["settings"] = json!(contents.settings);
             state["activity"] = json!(self.core.activity.list());
         });
@@ -390,8 +410,13 @@ impl Service {
                 self.check_token()?;
             }
             "vault.unlock" => {
-                let form: PasswordForm = parse(params)?;
-                blocking(move || core.vault.unlock(&form.password)).await?;
+                let form: Proof = parse(params)?;
+                blocking(move || match (&form.password, &form.pin) {
+                    (_, Some(pin)) => core.vault.unlock_pin(pin),
+                    (Some(password), None) => core.vault.unlock(password),
+                    (None, None) => Err(VaultError::BadPassword),
+                })
+                .await?;
                 self.check_token()?;
                 self.core.approvals.unlocked();
             }
@@ -405,6 +430,16 @@ impl Service {
                 let form: Form = parse(params)?;
                 blocking(move || core.vault.change_password(&form.current, &form.next)).await?;
             }
+            "vault.setPin" => {
+                #[derive(Deserialize)]
+                struct Form {
+                    password: Zeroizing<String>,
+                    pin: Zeroizing<String>,
+                }
+                let form: Form = parse(params)?;
+                blocking(move || core.vault.set_pin(&form.password, &form.pin)).await?;
+            }
+            "vault.clearPin" => core.vault.clear_pin()?,
             "host.save" => return self.save_host(parse(params)?),
             "host.delete" => {
                 let Id { id } = parse(params)?;
@@ -480,8 +515,18 @@ impl Service {
                 return Ok(json!({ "id": id }));
             }
             "key.generate" => {
-                let name = params["name"].as_str().unwrap_or("").trim();
-                let key = keys::generate(if name.is_empty() { "ssh-helper" } else { name })?;
+                #[derive(Deserialize)]
+                struct Form {
+                    name: String,
+                    #[serde(default)]
+                    kind: NewKind,
+                }
+                let form: Form = parse(params)?;
+                let key = blocking(move || {
+                    let name = form.name.trim();
+                    keys::generate(if name.is_empty() { "ssh-helper" } else { name }, form.kind)
+                })
+                .await?;
                 let id = core.vault.update(|contents| Ok::<_, UiError>(add_key(contents, key)))?;
                 return Ok(json!({ "id": id }));
             }
@@ -528,32 +573,49 @@ impl Service {
                 })
                 .await?;
             }
+            "backup.keys" => {
+                let (first, second) = new_backup_keys();
+                return Ok(json!({ "first": *first, "second": *second }));
+            }
             "backup.save" => {
+                #[derive(Deserialize)]
+                struct Form {
+                    path: PathBuf,
+                    first: Zeroizing<String>,
+                    second: Zeroizing<String>,
+                    password: Zeroizing<String>,
+                }
+                let form: Form = parse(params)?;
+                blocking(move || {
+                    let bytes = core.vault.backup(&form.password, &form.first, &form.second)?;
+                    write_atomic(&form.path, &bytes).map_err(|_| wrong("write_failed", "无法写入这个位置"))
+                })
+                .await?;
+            }
+            "backup.look" => {
                 #[derive(Deserialize)]
                 struct Form {
                     path: PathBuf,
                 }
                 let form: Form = parse(params)?;
-                blocking(move || {
-                    let bytes = core.vault.backup()?;
-                    write_atomic(&form.path, &bytes).map_err(|_| wrong("write_failed", "无法写入这个位置"))
-                })
-                .await?;
+                let keys = blocking(move || Ok::<_, UiError>(backup_has_keys(&read_backup(&form.path)?)?)).await?;
+                return Ok(json!({ "keys": keys }));
             }
             "backup.restore" => {
                 #[derive(Deserialize)]
                 struct Form {
                     path: PathBuf,
-                    password: Zeroizing<String>,
+                    #[serde(default)]
+                    first: Zeroizing<String>,
+                    #[serde(default)]
+                    second: Zeroizing<String>,
+                    password: Option<Zeroizing<String>>,
                 }
                 let form: Form = parse(params)?;
                 let kept = blocking(move || {
-                    let unreadable = || wrong("backup_file", "无法读取这个文件");
-                    if std::fs::metadata(&form.path).map_err(|_| unreadable())?.len() > BACKUP_MAX {
-                        return Err(VaultError::NotBackup.into());
-                    }
-                    let bytes = std::fs::read(&form.path).map_err(|_| unreadable())?;
-                    core.vault.restore(&bytes, &form.password).map_err(UiError::from)
+                    let bytes = read_backup(&form.path)?;
+                    let opener = form.password.map_or_else(|| Opener::Keys(form.first, form.second), Opener::Password);
+                    core.vault.restore(&bytes, &opener).map_err(UiError::from)
                 })
                 .await?;
                 self.core.drop_open();
@@ -757,15 +819,24 @@ impl Service {
         struct Form {
             id: u64,
             approve: bool,
-            password: Option<Zeroizing<String>>,
+            #[serde(flatten)]
+            proof: Proof,
+            /// Not to be asked again for as long as the settings say.
             #[serde(default)]
-            minutes: u64,
+            remember: bool,
         }
         let form: Form = parse(params)?;
-        if form.approve && self.core.vault.read(|contents| contents.settings.approval)? == ApprovalMode::Password {
-            self.verify(form.password).await?;
+        let settings = self.core.vault.read(|contents| contents.settings.clone());
+        if form.approve && settings.as_ref().map_err(|error| *error)?.approval == ApprovalMode::Password {
+            match form.proof.pin {
+                Some(pin) => {
+                    let core = self.core.clone();
+                    blocking(move || core.vault.verify_pin(&pin)).await?;
+                }
+                None => self.verify(form.proof.password).await?,
+            }
         }
-        let grant = (form.minutes > 0).then(|| Duration::from_secs(form.minutes.min(60) * 60));
+        let grant = settings.ok().filter(|_| form.remember).map(|settings| Duration::from_secs(u64::from(settings.grant_minutes) * 60));
         if self.core.approvals.answer(form.id, form.approve, grant) { Ok(json!({})) } else { Err(wrong("gone", "这个请求已经取消")) }
     }
 
@@ -780,22 +851,31 @@ impl Service {
         #[serde(rename_all = "camelCase")]
         struct Form {
             approval: Option<ApprovalMode>,
+            grant_minutes: Option<u32>,
             auto_lock_minutes: Option<u32>,
             password: Option<Zeroizing<String>>,
         }
         let form: Form = parse(params)?;
         let strictness = |mode: ApprovalMode| match mode {
             ApprovalMode::Off => 0,
-            ApprovalMode::Ask => 1,
-            ApprovalMode::Password => 2,
+            ApprovalMode::Once => 1,
+            ApprovalMode::Ask => 2,
+            ApprovalMode::Password => 3,
         };
-        let current = self.core.vault.read(|contents| contents.settings.approval)?;
-        if form.approval.is_some_and(|mode| strictness(mode) < strictness(current)) {
+        if form.grant_minutes.is_some_and(|minutes| !(1..=GRANT_MAX).contains(&minutes)) {
+            return Err(wrong("invalid", "请求格式不正确"));
+        }
+        let current = self.core.vault.read(|contents| contents.settings.clone())?;
+        let looser = form.approval.is_some_and(|mode| strictness(mode) < strictness(current.approval));
+        if looser || form.grant_minutes.is_some_and(|minutes| minutes > current.grant_minutes) {
             self.verify(form.password).await?;
         }
         self.core.vault.update(|contents| {
             if let Some(mode) = form.approval {
                 contents.settings.approval = mode;
+            }
+            if let Some(minutes) = form.grant_minutes {
+                contents.settings.grant_minutes = minutes;
             }
             if let Some(minutes) = form.auto_lock_minutes {
                 contents.settings.auto_lock_minutes = minutes;

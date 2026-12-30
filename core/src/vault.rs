@@ -5,6 +5,11 @@
 //! bytes. The derivation parameters are part of the authenticated data: a file
 //! edited to weaken them does not open.
 //!
+//! A PIN is a second, short way to the data key, good only while this process
+//! runs: what it opens is stored inside the encrypted contents, so the file
+//! alone never lets anyone try all the PINs. After a few wrong ones only the
+//! master password helps.
+//!
 //! The approval mode lives in here on purpose. In a plain file, an agent
 //! running on this machine could turn the prompts off by editing it.
 
@@ -22,6 +27,8 @@ use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
 pub const MIN_PASSWORD: usize = 8;
+/// Wrong PINs in a row before the master password is needed.
+pub const PIN_TRIES: u8 = 5;
 
 /// 64 MiB, 3 passes: a few hundred milliseconds per attempt.
 const KDF: Kdf = Kdf { memory: 64 * 1024, passes: 3, lanes: 1 };
@@ -44,6 +51,16 @@ pub enum VaultError {
     Write,
     #[error("这不是 SSH Helper 的备份文件")]
     NotBackup,
+    #[error("PIN 需要是 4 位或 6 位数字")]
+    WeakPin,
+    #[error("PIN 不正确，还可以试 {0} 次")]
+    BadPin(u8),
+    #[error("PIN 已停用，请输入主密码")]
+    PinOff,
+    #[error("每段密钥至少需要 8 个字符，两段不能相同")]
+    WeakBackupKeys,
+    #[error("两段密钥与这个备份不匹配")]
+    BadBackupKeys,
 }
 
 impl VaultError {
@@ -57,6 +74,11 @@ impl VaultError {
             VaultError::Corrupt => "vault_corrupt",
             VaultError::Write => "write_failed",
             VaultError::NotBackup => "not_backup",
+            VaultError::WeakPin => "weak_pin",
+            VaultError::BadPin(_) => "bad_pin",
+            VaultError::PinOff => "pin_off",
+            VaultError::WeakBackupKeys => "weak_backup_keys",
+            VaultError::BadBackupKeys => "bad_backup_keys",
         }
     }
 }
@@ -135,6 +157,9 @@ pub struct Key {
 pub enum ApprovalMode {
     #[default]
     Ask,
+    /// An answer covers that session on that host for `grant_minutes`.
+    Once,
+    /// The master password, or the PIN, with each answer.
     Password,
     Off,
 }
@@ -143,6 +168,8 @@ pub enum ApprovalMode {
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub approval: ApprovalMode,
+    /// How long "do not ask again" lasts.
+    pub grant_minutes: u32,
     /// Lock after this many idle minutes; 0 never locks.
     pub auto_lock_minutes: u32,
     /// Seconds one tool call may keep its client waiting; None picks by client.
@@ -151,7 +178,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { approval: ApprovalMode::Ask, auto_lock_minutes: 0, max_call_seconds: None }
+        Settings { approval: ApprovalMode::Ask, grant_minutes: 10, auto_lock_minutes: 0, max_call_seconds: None }
     }
 }
 
@@ -165,6 +192,7 @@ pub struct Contents {
     pub passwords: BTreeMap<String, Zeroizing<String>>,
     pub token: Zeroizing<String>,
     pub settings: Settings,
+    pub pin: Option<Pin>,
 }
 
 // ── the file ────────────────────────────────────────────────────────────────
@@ -189,6 +217,40 @@ struct File {
     salt: String,
     key: Sealed,
     contents: Sealed,
+}
+
+/// The data key, sealed with a PIN. Never on disk outside the contents.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Pin {
+    digits: usize,
+    kdf: Kdf,
+    salt: String,
+    key: Sealed,
+}
+
+/// A backup has keys of its own, in two parts. Inside is the vault's file as it
+/// is, with its master password and PIN, and the key that opens it.
+#[derive(Serialize, Deserialize)]
+struct Backup {
+    backup: u32,
+    kdf: Kdf,
+    salt: String,
+    contents: Sealed,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Packed {
+    vault: File,
+    data_key: Zeroizing<String>,
+}
+
+/// What opens a backup.
+pub enum Opener {
+    Keys(Zeroizing<String>, Zeroizing<String>),
+    /// Of the vault it is a copy of: backups made before 0.3, and what a
+    /// restore set aside.
+    Password(Zeroizing<String>),
 }
 
 type DataKey = Zeroizing<[u8; 32]>;
@@ -233,6 +295,67 @@ fn derive(password: &str, salt: &str, kdf: Kdf) -> Result<DataKey> {
         .hash_password_into(password.as_bytes(), &salt, &mut key[..])
         .map_err(|_| VaultError::Corrupt)?;
     Ok(key)
+}
+
+impl Pin {
+    fn new(pin: &str, data_key: &DataKey) -> Result<Self> {
+        if !matches!(pin.len(), 4 | 6) || !pin.bytes().all(|digit| digit.is_ascii_digit()) {
+            return Err(VaultError::WeakPin);
+        }
+        let salt = BASE64.encode(random::<16>());
+        let key = seal(&derive(pin, &salt, KDF)?, &data_key[..], &associated("pin", KDF, &salt));
+        Ok(Pin { digits: pin.len(), kdf: KDF, salt, key })
+    }
+
+    /// None for another PIN.
+    fn open(&self, pin: &str) -> Result<Option<DataKey>> {
+        let plain = unseal(&derive(pin, &self.salt, self.kdf)?, &self.key, &associated("pin", self.kdf, &self.salt));
+        Ok(plain.and_then(|plain| plain[..].try_into().ok()).map(Zeroizing::new))
+    }
+}
+
+/// Both parts as one passphrase. Their order does not matter.
+fn join_keys(first: &str, second: &str) -> Zeroizing<String> {
+    let (first, second) = (first.trim(), second.trim());
+    let (first, second) = if first <= second { (first, second) } else { (second, first) };
+    Zeroizing::new(format!("{first}\n{second}"))
+}
+
+/// Two random parts of a backup's key, 100 bits each, easy to read and to type.
+pub fn new_backup_keys() -> (Zeroizing<String>, Zeroizing<String>) {
+    const LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let part = || {
+        let groups: Vec<String> = random::<20>().chunks(5).map(|group| group.iter().map(|byte| LETTERS[usize::from(byte % 32)] as char).collect()).collect();
+        Zeroizing::new(groups.join("-"))
+    };
+    (part(), part())
+}
+
+/// Whether a backup opens with keys of its own; else with a master password.
+pub fn backup_has_keys(bytes: &[u8]) -> Result<bool> {
+    if serde_json::from_slice::<Backup>(bytes).is_ok() {
+        return Ok(true);
+    }
+    serde_json::from_slice::<File>(bytes).map(|_| false).map_err(|_| VaultError::NotBackup)
+}
+
+fn open_backup(bytes: &[u8], opener: &Opener) -> Result<(File, DataKey)> {
+    match opener {
+        Opener::Password(password) => {
+            let file: File = serde_json::from_slice(bytes).map_err(|_| VaultError::NotBackup)?;
+            let data_key = file.unwrap(password)?;
+            Ok((file, data_key))
+        }
+        Opener::Keys(first, second) => {
+            let backup: Backup = serde_json::from_slice(bytes).ok().filter(|backup: &Backup| backup.backup == 1).ok_or(VaultError::NotBackup)?;
+            let key = derive(&join_keys(first, second), &backup.salt, backup.kdf)?;
+            let plain = unseal(&key, &backup.contents, &associated("backup", backup.kdf, &backup.salt)).ok_or(VaultError::BadBackupKeys)?;
+            let packed: Packed = serde_json::from_slice(&plain).map_err(|_| VaultError::Corrupt)?;
+            let data_key = BASE64.decode(packed.data_key.as_bytes()).map(Zeroizing::new).map_err(|_| VaultError::Corrupt)?;
+            let data_key = data_key[..].try_into().map_err(|_| VaultError::Corrupt)?;
+            Ok((packed.vault, Zeroizing::new(data_key)))
+        }
+    }
 }
 
 impl File {
@@ -333,6 +456,16 @@ struct State {
     corrupt: bool,
     file: Option<File>,
     open: Option<Open>,
+    /// Known since the vault was first opened in this run, with the tries left.
+    /// Locking keeps it.
+    pin: Option<(Pin, u8)>,
+}
+
+impl State {
+    fn opened(&mut self, data_key: DataKey, contents: Contents) {
+        self.pin = contents.pin.clone().map(|pin| (pin, PIN_TRIES));
+        self.open = Some(Open { data_key, contents });
+    }
 }
 
 pub struct Vault {
@@ -349,7 +482,7 @@ impl Vault {
             },
             Err(error) => (None, error.kind() != std::io::ErrorKind::NotFound),
         };
-        Vault { path, state: Mutex::new(State { corrupt, file, open: None }) }
+        Vault { path, state: Mutex::new(State { corrupt, file, ..State::default() }) }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -394,19 +527,78 @@ impl Vault {
             return Err(VaultError::Exists);
         }
         self.save(&file)?;
-        *state = State { corrupt: false, file: Some(file), open: Some(Open { data_key, contents }) };
+        *state = State { file: Some(file), ..State::default() };
+        state.opened(data_key, contents);
         Ok(())
     }
 
     pub fn unlock(&self, password: &str) -> Result<()> {
-        let file = self.file()?;
-        let data_key = file.unwrap(password)?;
+        let data_key = self.file()?.unwrap(password)?;
+        self.open_with(data_key)
+    }
+
+    /// Only after `unlock` in this run.
+    pub fn unlock_pin(&self, pin: &str) -> Result<()> {
+        let data_key = self.try_pin(pin)?;
+        self.open_with(data_key)
+    }
+
+    fn open_with(&self, data_key: DataKey) -> Result<()> {
         let mut state = self.state();
         if state.open.is_none() {
             // Read what is stored now, not what was stored before the derivation.
             let contents = state.file.as_ref().ok_or(VaultError::Missing)?.contents(&data_key)?;
-            state.open = Some(Open { data_key, contents });
+            state.opened(data_key, contents);
         }
+        Ok(())
+    }
+
+    /// The data key, for the right PIN.
+    fn try_pin(&self, given: &str) -> Result<DataKey> {
+        let (pin, left) = {
+            let mut state = self.state();
+            let (pin, left) = state.pin.as_mut().filter(|(_, left)| *left > 0).ok_or(VaultError::PinOff)?;
+            // Counted before it is tried: trying several at once gains nothing.
+            *left -= 1;
+            (pin.clone(), *left)
+        };
+        let Some(data_key) = pin.open(given)? else { return Err(if left == 0 { VaultError::PinOff } else { VaultError::BadPin(left) }) };
+        self.allow_pin();
+        Ok(data_key)
+    }
+
+    fn allow_pin(&self) {
+        if let Some((_, left)) = &mut self.state().pin {
+            *left = PIN_TRIES;
+        }
+    }
+
+    pub fn verify_pin(&self, pin: &str) -> Result<()> {
+        self.try_pin(pin).map(|_| ())
+    }
+
+    /// How many digits the PIN has, while one works.
+    pub fn pin_digits(&self) -> Option<usize> {
+        self.state().pin.as_ref().filter(|(_, left)| *left > 0).map(|(pin, _)| pin.digits)
+    }
+
+    /// Set the PIN, or another one. Only with the master password.
+    pub fn set_pin(&self, password: &str, pin: &str) -> Result<()> {
+        let sealed = Pin::new(pin, &self.file()?.unwrap(password)?)?;
+        self.update(|contents| {
+            contents.pin = Some(sealed.clone());
+            Ok::<(), VaultError>(())
+        })?;
+        self.state().pin = Some((sealed, PIN_TRIES));
+        Ok(())
+    }
+
+    pub fn clear_pin(&self) -> Result<()> {
+        self.update(|contents| {
+            contents.pin = None;
+            Ok::<(), VaultError>(())
+        })?;
+        self.state().pin = None;
         Ok(())
     }
 
@@ -416,7 +608,9 @@ impl Vault {
 
     /// Check the master password without changing anything.
     pub fn verify(&self, password: &str) -> Result<()> {
-        self.file()?.unwrap(password).map(|_| ())
+        self.file()?.unwrap(password)?;
+        self.allow_pin();
+        Ok(())
     }
 
     pub fn change_password(&self, current: &str, next: &str) -> Result<()> {
@@ -433,16 +627,26 @@ impl Vault {
         Ok(())
     }
 
-    /// Everything, still encrypted.
-    pub fn backup(&self) -> Result<Vec<u8>> {
-        Ok(serde_json::to_vec_pretty(&self.file()?).expect("plain data serializes"))
+    /// Everything, encrypted with keys of its own. Whoever chooses those can
+    /// read the private keys: hence the master password.
+    pub fn backup(&self, password: &str, first: &str, second: &str) -> Result<Vec<u8>> {
+        let long = |part: &str| part.trim().nfkc().count() >= MIN_PASSWORD;
+        if !long(first) || !long(second) || first.trim() == second.trim() {
+            return Err(VaultError::WeakBackupKeys);
+        }
+        let vault = self.file()?;
+        let data_key = Zeroizing::new(BASE64.encode(&vault.unwrap(password)?[..]));
+        let plain = Zeroizing::new(serde_json::to_vec(&Packed { vault, data_key }).expect("plain data serializes"));
+        let salt = BASE64.encode(random::<16>());
+        let key = derive(&join_keys(first, second), &salt, KDF)?;
+        let contents = seal(&key, &plain, &associated("backup", KDF, &salt));
+        Ok(serde_json::to_vec_pretty(&Backup { backup: 1, kdf: KDF, salt, contents }).expect("plain data serializes"))
     }
 
-    /// Take over a backup made with `password`, and open it. What was here
-    /// before stays next to it in a file of its own; returns its name.
-    pub fn restore(&self, backup: &[u8], password: &str) -> Result<Option<String>> {
-        let file: File = serde_json::from_slice(backup).map_err(|_| VaultError::NotBackup)?;
-        let data_key = file.unwrap(password)?;
+    /// Take over a backup, and open it. What was here before stays next to it
+    /// in a file of its own; returns its name.
+    pub fn restore(&self, backup: &[u8], opener: &Opener) -> Result<Option<String>> {
+        let (file, data_key) = open_backup(backup, opener)?;
         let contents = file.contents(&data_key)?;
         let mut state = self.state();
         let kept = match std::fs::read(&self.path) {
@@ -455,7 +659,8 @@ impl Vault {
             Err(_) => return Err(VaultError::Write),
         };
         self.save(&file)?;
-        *state = State { corrupt: false, file: Some(file), open: Some(Open { data_key, contents }) };
+        *state = State { file: Some(file), ..State::default() };
+        state.opened(data_key, contents);
         Ok(kept)
     }
 
@@ -545,6 +750,80 @@ mod tests {
         assert_eq!(again.verify("correct horse"), Err(VaultError::BadPassword));
         again.unlock("another one").unwrap();
         assert_eq!(again.read(|c| c.settings.approval).unwrap(), ApprovalMode::Off);
+    }
+
+    #[test]
+    fn a_pin_opens_the_vault_again_until_the_app_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = vault(&dir);
+        first.create("correct horse", contents()).unwrap();
+        assert_eq!((first.pin_digits(), first.unlock_pin("1234")), (None, Err(VaultError::PinOff)));
+        assert_eq!(first.set_pin("wrong password", "1234"), Err(VaultError::BadPassword));
+        for weak in ["", "123", "12345", "12a4", "1234567", "１２３４"] {
+            assert_eq!(first.set_pin("correct horse", weak), Err(VaultError::WeakPin), "{weak}");
+        }
+        first.set_pin("correct horse", "482913").unwrap();
+        first.lock();
+        assert_eq!(first.pin_digits(), Some(6));
+        assert_eq!(first.unlock_pin("482914"), Err(VaultError::BadPin(4)));
+        first.unlock_pin("482913").unwrap();
+        assert_eq!(first.read(|c| c.token.to_string()).unwrap(), "the-token-in-the-vault");
+        // Another master password leaves the PIN as it is.
+        first.change_password("correct horse", "another one").unwrap();
+        first.verify_pin("482913").unwrap();
+
+        // The file says nothing about it: a new run needs the master password.
+        let again = vault(&dir);
+        assert_eq!((again.pin_digits(), again.unlock_pin("482913")), (None, Err(VaultError::PinOff)));
+        again.unlock("another one").unwrap();
+        // Too many wrong ones, and the right one does not help either.
+        for left in (1..PIN_TRIES).rev() {
+            assert_eq!(again.verify_pin("000000"), Err(VaultError::BadPin(left)));
+        }
+        assert_eq!(again.verify_pin("000000"), Err(VaultError::PinOff));
+        assert_eq!((again.pin_digits(), again.verify_pin("482913")), (None, Err(VaultError::PinOff)));
+        again.lock();
+        assert_eq!(again.unlock_pin("482913"), Err(VaultError::PinOff));
+        again.unlock("another one").unwrap();
+        again.verify_pin("482913").unwrap();
+        again.clear_pin().unwrap();
+        assert_eq!(again.verify_pin("482913"), Err(VaultError::PinOff));
+    }
+
+    #[test]
+    fn a_backup_opens_with_its_two_keys_only() {
+        let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let first = vault(&dir);
+        first.create("correct horse", contents()).unwrap();
+        first.set_pin("correct horse", "4829").unwrap();
+        let (a, b) = new_backup_keys();
+        assert!(a.len() == 23 && b.len() == 23 && a != b);
+        assert_eq!(first.backup("wrong password", &a, &b).err(), Some(VaultError::BadPassword));
+        for (a, b) in [("short", b.as_str()), (a.as_str(), "       x"), (a.as_str(), a.as_str())] {
+            assert_eq!(first.backup("correct horse", a, b).err(), Some(VaultError::WeakBackupKeys));
+        }
+        let bytes = first.backup("correct horse", &a, &b).unwrap();
+        assert_eq!(backup_has_keys(&bytes), Ok(true));
+        assert_eq!(backup_has_keys(b"{}"), Err(VaultError::NotBackup));
+
+        let keys = |a: &str, b: &str| Opener::Keys(Zeroizing::new(a.into()), Zeroizing::new(b.into()));
+        let next = vault(&other);
+        assert_eq!(next.restore(&bytes, &keys(&a, "not the other one")), Err(VaultError::BadBackupKeys));
+        // The master password is no way around them.
+        assert_eq!(next.restore(&bytes, &Opener::Password(Zeroizing::new("correct horse".into()))), Err(VaultError::NotBackup));
+        next.restore(&bytes, &keys(&format!(" {}\n", b.as_str()), &a)).unwrap();
+        assert_eq!(next.read(|c| c.token.to_string()).unwrap(), "the-token-in-the-vault");
+        // From then on it is the vault it was.
+        next.lock();
+        next.unlock_pin("4829").unwrap();
+        next.lock();
+        next.unlock("correct horse").unwrap();
+
+        // What 0.2 exported was the vault itself.
+        let old = std::fs::read(dir.path().join("vault.json")).unwrap();
+        assert_eq!(backup_has_keys(&old), Ok(false));
+        next.restore(&old, &Opener::Password(Zeroizing::new("correct horse".into()))).unwrap();
+        assert_eq!(next.restore(&old, &keys(&a, &b)), Err(VaultError::NotBackup));
     }
 
     #[test]

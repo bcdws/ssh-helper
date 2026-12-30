@@ -1,7 +1,11 @@
 //! Private keys: reading what the user pastes or imports, and making new ones.
 
 use crate::vault::Key;
-use russh::keys::{Algorithm, HashAlg, PrivateKey, decode_secret_key, ssh_key::LineEnding};
+use russh::keys::{
+    Algorithm, EcdsaCurve, HashAlg, PrivateKey, decode_secret_key,
+    ssh_key::{LineEnding, private::RsaKeypair},
+};
+use serde::Deserialize;
 use zeroize::Zeroizing;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, thiserror::Error)]
@@ -88,8 +92,27 @@ pub fn import(name: &str, text: &str, passphrase: Option<&str>) -> Result<Key, K
     Ok(record(name, Zeroizing::new(text.trim().to_string()), passphrase, &key))
 }
 
-pub fn generate(name: &str) -> Result<Key, KeyError> {
-    let mut key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).map_err(|_| KeyError::Generate)?;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum NewKind {
+    #[default]
+    Ed25519,
+    Ecdsa256,
+    Rsa4096,
+    Rsa2048,
+}
+
+/// RSA takes seconds.
+pub fn generate(name: &str, kind: NewKind) -> Result<Key, KeyError> {
+    let mut rng = russh::keys::key::safe_rng();
+    let rsa = |rng: &mut _, bits| RsaKeypair::random(rng, bits).map(PrivateKey::from);
+    let made = match kind {
+        NewKind::Ed25519 => PrivateKey::random(&mut rng, Algorithm::Ed25519),
+        NewKind::Ecdsa256 => PrivateKey::random(&mut rng, Algorithm::Ecdsa { curve: EcdsaCurve::NistP256 }),
+        NewKind::Rsa4096 => rsa(&mut rng, 4096),
+        NewKind::Rsa2048 => rsa(&mut rng, 2048),
+    };
+    let mut key = made.map_err(|_| KeyError::Generate)?;
     key.set_comment(name);
     let text = key.to_openssh(LineEnding::LF).map_err(|_| KeyError::Generate)?;
     Ok(record(name, Zeroizing::new(text.to_string()), None, &key))
@@ -114,7 +137,7 @@ mod tests {
 
     #[test]
     fn a_generated_key_reads_back() {
-        let key = generate("laptop").unwrap();
+        let key = generate("laptop", NewKind::Ed25519).unwrap();
         assert!(key.public_key.starts_with("ssh-ed25519 ") && key.public_key.ends_with(" laptop"));
         assert!(key.fingerprint.starts_with("SHA256:"));
         let again = import("again", &key.private_key.replace('\n', "\r\n"), Some("ignored")).unwrap();
@@ -122,6 +145,27 @@ mod tests {
         assert!(again.passphrase.is_none());
         assert_eq!(import("x", &key.public_key, None).err(), Some(KeyError::Public));
         assert_eq!(import("x", "hello", None).err(), Some(KeyError::Unreadable));
+    }
+
+    /// OpenSSH reads each kind, and finds the size that was asked for.
+    #[test]
+    fn every_kind_that_can_be_made_is_what_it_says() {
+        let dir = tempfile::tempdir().unwrap();
+        for (kind, name, shown) in [
+            (NewKind::Ed25519, "ssh-ed25519", "256 "),
+            (NewKind::Ecdsa256, "ecdsa-sha2-nistp256", "256 "),
+            (NewKind::Rsa4096, "ssh-rsa", "4096 "),
+            (NewKind::Rsa2048, "ssh-rsa", "2048 "),
+        ] {
+            let key = generate("laptop", kind).unwrap();
+            assert_eq!(key.kind, name);
+            assert_eq!(import("again", &key.private_key, None).unwrap().fingerprint, key.fingerprint);
+            let path = dir.path().join(name);
+            crate::vault::write_atomic(&path, key.private_key.as_bytes()).unwrap();
+            let Ok(told) = std::process::Command::new("ssh-keygen").arg("-lf").arg(&path).output() else { continue };
+            let told = String::from_utf8_lossy(&told.stdout).into_owned();
+            assert!(told.starts_with(shown) && told.contains(&key.fingerprint), "{told}");
+        }
     }
 
     /// Every format people have on disk, made by OpenSSH itself.

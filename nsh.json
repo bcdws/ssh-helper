@@ -1,14 +1,15 @@
 {
   "name": "SSH Helper",
   "id": "app.sshhelper.desktop",
-  "version": "0.2.0",
-  "build": 2,
+  "version": "0.3.0",
+  "build": 3,
   "nsh": ">=0.11.1",
   "icon": "icon.svg",
   "theme": "theme.json",
   "locales": ["zh-CN"],
   "singleInstance": true,
   "application": { "quitMode": "explicit" },
+  "updater": { "github": "bcdws/ssh-helper", "publicKey": "bfD7uqFNUkgXxYREbxGtTRn7Oa+8seyrYDxjsLd40HA=" },
   "windows": { "assets": ["bin/ssh-core.exe"] },
   "window": {
     "title": "SSH Helper",
@@ -22,6 +23,7 @@
     "clipboard": true,
     "application": true,
     "picker": true,
+    "openUrl": { "schemes": ["https"] },
     "process": { "execute": ["ssh-core"] },
     "windows": { "kinds": ["normal", "panel"], "max": 2 }
   }

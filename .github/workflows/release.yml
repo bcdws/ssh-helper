@@ -1,0 +1,63 @@
+# Push a tag like v0.3.0 to release it. Installed apps find the release by themselves.
+name: 发版
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: 打包并发布
+    needs: test
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # What is signed here comes from no cache.
+      - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
+        with:
+          version: v0.11.1
+          cache: "false"
+      - name: 编译核心
+        working-directory: core
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          cargo build --release --locked --target x86_64-pc-windows-msvc
+          New-Item -ItemType Directory -Force ../bin | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/ssh-core.exe ../bin/
+      - name: 打包并签名
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+        run: |
+          if (-not $env:UPDATE_KEY) { throw '仓库里没有设置 UPDATE_KEY，见 AGENTS.md 的“发版”。' }
+          $key = Join-Path $env:RUNNER_TEMP 'update.secret'
+          try {
+            Set-Content $key $env:UPDATE_KEY.Trim()
+            ./scripts/release.ps1 -Tag $env:GITHUB_REF_NAME -Key $key
+          } finally {
+            Remove-Item $key -ErrorAction SilentlyContinue
+          }
+      # Out only when every file is there: apps look for the manifest of the newest release.
+      - name: 发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $files = Get-ChildItem dist -File | Where-Object Name -ne 'notes.md' | ForEach-Object FullName
+          gh release create $env:GITHUB_REF_NAME --verify-tag --draft --title $env:GITHUB_REF_NAME --notes-file dist/notes.md @files
+          gh release edit $env:GITHUB_REF_NAME --draft=false --latest
