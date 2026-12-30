@@ -111,6 +111,7 @@ export interface HostForm {
 
 export interface Found {
   index: number;
+  /** Where it was found, and its name; a key that several places name has them all, joined with "、". */
   source: string;
   alias: string;
   host: string;
@@ -119,6 +120,7 @@ export interface Found {
   jump: string | null;
   /** A git server: only its key is of use. */
   site: boolean;
+  /** Nothing to import: a host of that name, or that key for those sites, is saved. */
   exists: boolean;
 }
 

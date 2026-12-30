@@ -103,7 +103,7 @@ pub struct Service {
     local: Mutex<Local>,
     server: tokio::sync::Mutex<()>,
     running: Mutex<Server>,
-    scanned: Mutex<Vec<Found>>,
+    scanned: Mutex<Vec<Line>>,
     /// The home directories last shown to the user.
     places: Mutex<Vec<Home>>,
     /// Tests set their own; the user's are looked up each time.
@@ -228,6 +228,41 @@ fn read_key_file(path: &Path) -> Result<Zeroizing<String>> {
         return Err(KeyError::Unreadable.into());
     }
     std::fs::read_to_string(path).map(Zeroizing::new).map_err(|_| unreadable())
+}
+
+/// One line of the import list: a host, or a key with every place that names it.
+type Line = Vec<Found>;
+
+/// The list to choose from, and the fingerprint of each key that could be read.
+/// The same key in two configs, or for two sites, is one line.
+fn import_lines(found: Vec<Found>) -> Vec<(Line, Option<String>)> {
+    let mut lines: Vec<(Line, Option<String>)> = Vec::new();
+    // What a key is known by: its fingerprint, or its text when a passphrase hides that.
+    let mut marks: Vec<Option<Zeroizing<String>>> = Vec::new();
+    for one in found {
+        let text = one.identity.as_ref().filter(|_| one.site).and_then(|path| read_key_file(path).ok());
+        let print = text.as_ref().and_then(|text| keys::parse(text, None).ok()).map(|key| keys::fingerprint(key.public_key()));
+        let mark = print.clone().map(Zeroizing::new).or(text);
+        match marks.iter().position(|other| mark.is_some() && *other == mark) {
+            Some(at) => lines[at].0.push(one),
+            None => {
+                lines.push((vec![one], print));
+                marks.push(mark);
+            }
+        }
+    }
+    lines
+}
+
+/// Each name once, in the order found.
+fn joined<'a>(names: impl Iterator<Item = &'a String>) -> String {
+    let mut once: Vec<&str> = Vec::new();
+    for name in names {
+        if !once.iter().any(|known| known.eq_ignore_ascii_case(name)) {
+            once.push(name);
+        }
+    }
+    once.join("、")
 }
 
 /// Add a key unless the same one is there already; returns its id.
@@ -718,43 +753,63 @@ impl Service {
     }
 
     async fn scan(&self) -> Result<Value> {
-        let known: Vec<String> = self.core.vault.read(|contents| contents.hosts.iter().map(|host| host.alias.to_lowercase()).collect())?;
+        let (hosts, saved) = self.core.vault.read(|contents| {
+            let hosts: Vec<String> = contents.hosts.iter().map(|host| host.alias.to_lowercase()).collect();
+            let saved: Vec<(String, Vec<Site>)> = contents.keys.iter().map(|key| (key.fingerprint.clone(), key.sites.clone())).collect();
+            (hosts, saved)
+        })?;
         let homes = self.find_homes().await;
-        let found = blocking(move || homes.iter().flat_map(sshconfig::scan).collect::<Vec<_>>()).await;
-        let shown = found
+        let lines = blocking(move || import_lines(homes.iter().flat_map(sshconfig::scan).collect())).await;
+        let shown = lines
             .iter()
             .enumerate()
-            .map(|(index, host)| {
+            .map(|(index, (line, print))| {
+                let first = &line[0];
+                let exists = if first.site {
+                    // A saved key is still worth importing for a site it is not known for.
+                    saved.iter().filter(|(known, _)| Some(known) == print.as_ref()).any(|(_, sites)| {
+                        line.iter().all(|found| sites.iter().any(|site| site.alias.eq_ignore_ascii_case(&found.alias)))
+                    })
+                } else {
+                    hosts.contains(&first.alias.to_lowercase())
+                };
                 json!({
-                    "index": index, "source": host.source, "alias": host.alias, "host": host.host, "port": host.port, "user": host.user,
-                    "jump": host.jump, "site": host.site, "exists": !host.site && known.contains(&host.alias.to_lowercase()),
+                    "index": index, "source": joined(line.iter().map(|found| &found.source)), "alias": joined(line.iter().map(|found| &found.alias)),
+                    "host": first.host, "port": first.port, "user": first.user, "jump": first.jump, "site": first.site, "exists": exists,
                 })
             })
             .collect();
-        *lock(&self.scanned) = found;
+        *lock(&self.scanned) = lines.into_iter().map(|(line, _)| line).collect();
         Ok(Value::Array(shown))
     }
 
     fn import(&self, items: &[usize]) -> Result<Value> {
         let scanned = lock(&self.scanned).clone();
-        let chosen: Vec<Found> = items.iter().filter_map(|index| scanned.get(*index).cloned()).collect();
+        let chosen: Vec<Line> = items.iter().filter_map(|index| scanned.get(*index).cloned()).collect();
         let mut warnings = Vec::new();
         // Read the files before the vault is held.
         let hosts: Vec<(Found, Option<Key>)> = chosen
             .into_iter()
-            .map(|found| {
+            .filter_map(|line| {
+                let mut sites: Vec<Site> = Vec::new();
+                for found in line.iter().filter(|found| found.site) {
+                    if !sites.iter().any(|known| known.alias.eq_ignore_ascii_case(&found.alias)) {
+                        sites.push(Site { alias: found.alias.clone(), host: found.host.clone(), port: found.port });
+                    }
+                }
+                let names = joined(line.iter().map(|found| &found.alias));
+                let found = line.into_iter().next()?;
                 let key = found.identity.as_ref().and_then(|path| {
                     let name = file_name(path);
                     let read = read_key_file(path).and_then(|text| keys::import(&name, &text, None).map_err(UiError::from));
-                    let site = found.site.then(|| Site { alias: found.alias.clone(), host: found.host.clone(), port: found.port });
-                    let read = read.map(|key| Key { file: Some(name.clone()), sites: site.into_iter().collect(), ..key });
+                    let read = read.map(|key| Key { file: Some(name.clone()), sites, ..key });
                     read.map_err(|error| {
                         let why = if error.code == "key_needs_passphrase" { "有口令保护" } else { "无法读取" };
-                        warnings.push(format!("{}：密钥 {name} {why}，请在“密钥”里添加后再选择", found.alias));
+                        warnings.push(format!("{names}：密钥 {name} {why}，请在“密钥”里添加后再选择"));
                     })
                     .ok()
                 });
-                (found, key)
+                Some((found, key))
             })
             .collect();
         let (mut added, mut added_keys) = (0, 0);

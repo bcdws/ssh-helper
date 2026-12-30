@@ -126,7 +126,7 @@ function KeyRow(props: { item: Key }) {
   const installing = signal(false);
   const remove = action(async () => {
     const { id, name } = props.item;
-    const sure = await confirm({ title: `删除密钥 ${name}？`, description: "私钥会从这台电脑的保险库里永久删除。", action: "删除" });
+    const sure = await confirm({ title: `删除密钥 ${name}？`, description: "私钥会从保险库里永久删除。已安装到本机或导出的密钥文件不受影响。", action: "删除" });
     if (sure) await call("key.delete", { id });
   });
   return (

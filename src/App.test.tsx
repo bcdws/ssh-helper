@@ -72,7 +72,8 @@ test("imports the hosts chosen from the SSH config", async () => {
   await app.press("role:button[导入 1 项]");
   await app.waitFor("已导入 1 台主机");
   await app.press("role:button[导入…]");
-  await app.waitFor("text:/代码网站，只导入密钥/");
+  await app.waitFor("代码网站，只导入密钥 · Windows、WSL Ubuntu");
+  expect(app.shows("代码网站，只导入密钥 · WSL Ubuntu · 密钥已保存")).toBe(true);
   await app.press("github.com");
   await app.press("role:button[导入 3 项]");
   await app.waitFor("已导入 2 台主机、1 把代码网站的密钥");

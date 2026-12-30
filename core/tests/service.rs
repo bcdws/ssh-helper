@@ -382,6 +382,75 @@ async fn hosts_and_keys_are_checked() {
     assert_eq!(app.refused("server.port", json!({ "port": 80 })).await, "port");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_git_key_in_two_configs_is_one_line() {
+    let app = App::new().await;
+    let mut made = Vec::new();
+    for name in ["shared", "other"] {
+        let id = app.ui("key.generate", json!({ "name": name })).await["id"].clone();
+        made.push(app.service.core.vault.read(|contents| contents.keys[0].private_key.to_string()).unwrap());
+        app.ui("key.delete", json!({ "id": id })).await;
+    }
+    let home = |source: &str, config: &str, files: &[(&str, &str)]| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".ssh")).unwrap();
+        std::fs::write(dir.path().join(".ssh/config"), config).unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.path().join(".ssh").join(name), text).unwrap();
+        }
+        let home = Home { source: source.into(), dir: dir.path().into(), root: None, distro: None, user: "me".into() };
+        (dir, home)
+    };
+    let hidden = "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n";
+    let site = |name: &str, file: &str| format!("Host {name}\n User git\n IdentityFile ~/.ssh/{file}\n");
+    let web = "Host web\n HostName 192.0.2.1\n IdentityFile ~/.ssh/a\n";
+    let (_one, first) = home(
+        "one",
+        &[site("gitee.com", "a"), web.into(), site("gitlab.com", "locked"), site("codeberg.org", "gone")].concat(),
+        &[("a", &made[0]), ("locked", hidden)],
+    );
+    // The same key under another name and with other line ends, and for one more site.
+    let (_two, second) = home(
+        "two",
+        &[site("gitee.com", "b"), site("github.com", "b"), site("bitbucket.org", "c"), web.into(), site("gitlab.com", "locked"), site("codeberg.org", "gone")].concat(),
+        &[("b", &made[0].replace('\n', "\r\n")), ("c", &made[1]), ("locked", hidden)],
+    );
+    *app.service.homes.lock().unwrap() = Some(vec![first, second]);
+
+    let shown = |found: &Value| -> Vec<(String, String, bool)> {
+        let text = |value: &Value| value.as_str().unwrap().to_string();
+        found.as_array().unwrap().iter().map(|line| (text(&line["alias"]), text(&line["source"]), line["exists"].as_bool().unwrap())).collect()
+    };
+    let line = |alias: &str, source: &str, exists: bool| (alias.to_string(), source.to_string(), exists);
+    let list = |saved: bool| {
+        vec![
+            line("gitee.com、github.com", "one、two", saved),
+            line("web", "one", false),
+            line("gitlab.com", "one、two", false),
+            // Files that cannot be read are not known to be the same.
+            line("codeberg.org", "one", false),
+            line("bitbucket.org", "two", false),
+            line("web", "two", false),
+            line("codeberg.org", "two", false),
+        ]
+    };
+    assert_eq!(shown(&app.ui("import.scan", json!({})).await), list(false));
+
+    let done = app.ui("import.apply", json!({ "items": [0, 2] })).await;
+    assert_eq!((&done["added"], &done["keys"]), (&json!(0), &json!(1)));
+    assert_eq!(done["warnings"].as_array().unwrap().len(), 1, "{done}");
+    let keys = app.service.state()["keys"].clone();
+    assert_eq!((keys.as_array().unwrap().len(), &keys[0]["sites"]), (1, &json!(["gitee.com", "github.com"])));
+    assert_eq!(shown(&app.ui("import.scan", json!({})).await), list(true));
+
+    // Saved, but not known to be for these sites: there is something to import.
+    app.service.core.vault.update(|contents| {
+        contents.keys[0].sites.truncate(1);
+        Ok::<(), ssh_core::vault::VaultError>(())
+    }).unwrap();
+    assert_eq!(shown(&app.ui("import.scan", json!({})).await), list(false));
+}
+
 /// A key for a git server goes from one computer to the next: found in the SSH
 /// config, saved in a backup, restored elsewhere, and put back in its place.
 #[tokio::test(flavor = "multi_thread")]

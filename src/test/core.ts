@@ -128,7 +128,8 @@ export function fakeCore(initial: Partial<CoreState>): Connect {
             { index: 0, source: "Windows", alias: "web-1", host: "192.0.2.10", port: 22, user: "deploy", jump: null, site: false, exists: true },
             { index: 1, source: "Windows", alias: "staging", host: "192.0.2.30", port: 22, user: "deploy", jump: null, site: false, exists: false },
             { index: 2, source: "WSL Ubuntu", alias: "lab", host: "192.0.2.40", port: 2200, user: "root", jump: "staging", site: false, exists: false },
-            { index: 3, source: "WSL Ubuntu", alias: "github.com", host: "github.com", port: 22, user: "git", jump: null, site: true, exists: false },
+            { index: 3, source: "Windows、WSL Ubuntu", alias: "github.com", host: "github.com", port: 22, user: "git", jump: null, site: true, exists: false },
+            { index: 4, source: "WSL Ubuntu", alias: "gitlab.com", host: "gitlab.com", port: 22, user: "git", jump: null, site: true, exists: true },
           ];
         case "import.apply":
           return { added: params.items.filter((index: number) => index < 3).length, keys: params.items.filter((index: number) => index === 3).length, warnings: [] };
