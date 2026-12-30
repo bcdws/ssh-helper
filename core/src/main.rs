@@ -48,6 +48,7 @@ async fn main() {
         let _ = printer.await;
         std::process::exit(3);
     };
+    tokio::task::spawn_blocking(ssh_core::icon::refresh);
     let known_hosts = ssh_core::sshconfig::own_home().map(|home| home.dir.join(".ssh").join("known_hosts"));
     let service = Service::new(dir, known_hosts);
     service.listen().await;

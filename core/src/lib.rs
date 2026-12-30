@@ -10,6 +10,7 @@ pub mod core;
 pub mod deadline;
 pub mod errors;
 pub mod hostkey;
+pub mod icon;
 pub mod install;
 pub mod jsre;
 pub mod keys;

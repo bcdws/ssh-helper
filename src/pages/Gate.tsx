@@ -102,11 +102,7 @@ function Setup() {
 export function Gate() {
   return (
     <View class="flex-1 bg-background">
-      <TitleBar class="h-12">
-        <View class="flex-1 flex-row items-center justify-end pr-2">
-          <SchemeButton />
-        </View>
-      </TitleBar>
+      <TitleBar class="h-12" />
       <View class="flex-1 items-center justify-center pb-12">
         <If when={installing()}>
           <Panel title="正在更新" help="完成后会自动重新打开。">
@@ -134,6 +130,9 @@ export function Gate() {
             </If>
           </If>
         </If>
+      </View>
+      <View class="absolute bottom-0 left-0 p-3">
+        <SchemeButton />
       </View>
     </View>
   );

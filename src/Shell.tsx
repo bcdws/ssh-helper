@@ -10,7 +10,7 @@ import { Hosts } from "./pages/Hosts";
 import { Keys } from "./pages/Keys";
 import { Settings } from "./pages/Settings";
 import { Update } from "./pages/Update";
-import { Button, Confirmer, Dot, Icon, type IconName } from "./ui";
+import { Button, Confirmer, Dot, Icon, type IconName, SchemeButton } from "./ui";
 import { action } from "./ui/action";
 import { focusRing } from "./ui/tokens";
 
@@ -75,9 +75,12 @@ function Sidebar() {
             </Button>
           )}
         </If>
-        <Button icon="lock" onPress={lock.start} loading={lock.busy()}>
-          锁定
-        </Button>
+        <View class="flex-row items-center gap-1.5">
+          <Button icon="lock" class="flex-1" onPress={lock.start} loading={lock.busy()}>
+            锁定
+          </Button>
+          <SchemeButton />
+        </View>
       </View>
     </View>
   );

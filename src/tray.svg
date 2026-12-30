@@ -1,6 +1,0 @@
-<!-- Windows draws it in these colors, on a light or a dark taskbar. -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path d="m2.4 6 6.4 6-6.4 6" stroke="#1a9a8e" stroke-width="3.6"/>
-  <path d="M16.8 13.6V3H21.8M16.8 8.2h4" stroke="#e39a26" stroke-width="3"/>
-  <circle cx="16.8" cy="17.6" r="3.7" stroke="#e39a26" stroke-width="3"/>
-</svg>

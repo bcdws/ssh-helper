@@ -6,7 +6,6 @@ import { call, vault, waiting } from "./core/store";
 import { startChecking, update, updateShown } from "./core/updates";
 import { Gate } from "./pages/Gate";
 import { Shell } from "./Shell";
-import trayIcon from "./tray.svg";
 import { Toaster } from "./ui";
 
 function Main() {
@@ -31,8 +30,8 @@ export function App() {
   effect(() => {
     const count = waiting().length;
     const open = vault() === "open";
+    // No `icon`: it is the program's own then. An SVG given here is drawn in one color, black or white.
     Tray.set({
-      icon: trayIcon,
       tooltip: count ? `SSH Helper：${count} 个请求等待批准` : open ? "SSH Helper" : "SSH Helper（已锁定）",
       onClick: show,
       menu: [
