@@ -17,7 +17,6 @@ function ImportKey(props: { onClose: () => void }) {
   const passphrase = signal("");
   const locked = signal(false);
   const failure = signal<string | null>(null);
-  const busy = signal(false);
   const pick = async () => {
     const chosen = await files.open({ title: "选择私钥" });
     if (!chosen) return;
@@ -27,41 +26,30 @@ function ImportKey(props: { onClose: () => void }) {
     if (!name()) name.set(fileName(chosen));
     if (!sites()) sites.set(guess(fileName(chosen)));
   };
-  const save = async () => {
-    if (busy()) return;
+  const save = action(async () => {
     if (!path() && !text().trim()) return failure.set("请选择文件，或粘贴私钥内容");
-    busy.set(true);
     failure.set(null);
-    try {
-      await call("key.import", {
-        name: name().trim(),
-        path: path() ?? undefined,
-        text: path() ? undefined : text(),
-        passphrase: passphrase() || undefined,
-        sites: sites(),
-      });
-      props.onClose();
-    } catch (error) {
-      if (codeOf(error) === "key_needs_passphrase") locked.set(true);
-      failure.set(reason(error));
-    } finally {
-      busy.set(false);
-    }
-  };
+    await call("key.import", {
+      name: name().trim(),
+      path: path() ?? undefined,
+      text: path() ? undefined : text(),
+      passphrase: passphrase() || undefined,
+      sites: sites(),
+    });
+    props.onClose();
+  }, (error) => {
+    if (codeOf(error) === "key_needs_passphrase") locked.set(true);
+    failure.set(reason(error));
+  });
   return (
     <Dialog
-      open
       onClose={props.onClose}
       title="导入私钥"
       description="支持 OpenSSH、PEM 和 PuTTY 格式。加密保存后不再显示。"
-      footer={
-        <>
-          <Button onPress={props.onClose}>取消</Button>
-          <Button variant="primary" onPress={save} loading={busy()}>
-            导入
-          </Button>
-        </>
-      }
+      action="导入"
+      onAction={save.start}
+      busy={save.busy()}
+      error={failure()}
     >
       <View class="flex-row items-center gap-3">
         <Button onPress={pick}>选择文件…</Button>
@@ -73,10 +61,7 @@ function ImportKey(props: { onClose: () => void }) {
       <Field label="名称" value={name()} onChange={name.set} placeholder="可以留空" />
       <Field label="用于网站" value={sites()} onChange={sites.set} placeholder="github.com" help="只有 GitHub 这类代码网站的密钥才需要填" />
       <If when={locked()}>
-        <Field label="私钥口令" masked autoFocus value={passphrase()} onChange={passphrase.set} onSubmit={save} />
-      </If>
-      <If when={failure()}>
-        <Text class="text-sm text-destructive">{failure()}</Text>
+        <Field label="私钥口令" masked autoFocus value={passphrase()} onChange={passphrase.set} onSubmit={save.start} />
       </If>
     </Dialog>
   );
@@ -101,18 +86,12 @@ function GenerateKey(props: { onClose: () => void }) {
   });
   return (
     <Dialog
-      open
       onClose={props.onClose}
       title="生成密钥"
       description="私钥只保存在这里，公钥可以随时复制。"
-      footer={
-        <>
-          <Button onPress={props.onClose}>取消</Button>
-          <Button variant="primary" onPress={create.start} loading={create.busy()}>
-            生成
-          </Button>
-        </>
-      }
+      action="生成"
+      onAction={create.start}
+      busy={create.busy()}
     >
       <Field label="名称" value={name()} onChange={name.set} error={failure()} autoFocus onSubmit={create.start} />
       <Choice label="类型" options={KINDS} value={kind()} onChange={kind.set} />
@@ -127,27 +106,17 @@ function RenameKey(props: { item: Key; onClose: () => void }) {
   const rename = action(async () => {
     if (!name().trim()) return failure.set("请输入名称");
     const { onClose } = props;
-    try {
-      await call("key.rename", { id, name: name().trim() });
-      onClose();
-    } catch (error) {
-      failure.set(reason(error));
-    }
-  });
+    await call("key.rename", { id, name: name().trim() });
+    onClose();
+  }, (error) => failure.set(reason(error)));
   return (
     <Dialog
-      open
       onClose={props.onClose}
       title="给密钥改名"
       description="只改这里显示的名称，不影响登录，也不改本机的密钥文件名。"
-      footer={
-        <>
-          <Button onPress={props.onClose}>取消</Button>
-          <Button variant="primary" onPress={rename.start} loading={rename.busy()}>
-            保存
-          </Button>
-        </>
-      }
+      action="保存"
+      onAction={rename.start}
+      busy={rename.busy()}
     >
       <Field label="名称" value={name()} onChange={name.set} error={failure()} autoFocus onSubmit={rename.start} />
     </Dialog>

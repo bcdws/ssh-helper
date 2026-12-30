@@ -2,7 +2,7 @@
 import { cleanup, openUrl, Scroll, signal, Text, View } from "nsh";
 import { activity, reason } from "../core/store";
 import { install, update, updater, updateShown } from "../core/updates";
-import { Button, Dialog, Notice, notify, Progress } from "../ui";
+import { Dialog, Notice, notify, Progress } from "../ui";
 
 export function Update() {
   // The dialog keeps the one it was opened for.
@@ -35,18 +35,14 @@ export function Update() {
   };
   return (
     <Dialog
-      open
       onClose={close}
       title={`更新到 ${next.version}`}
       description={updater.version() ? `现在是 ${updater.version()}` : undefined}
-      footer={
-        <>
-          <Button onPress={close}>{part() === null ? "以后再说" : "取消"}</Button>
-          <Button variant="primary" onPress={go} loading={part() !== null}>
-            {next.canInstall ? "更新并重启" : "打开下载页面"}
-          </Button>
-        </>
-      }
+      cancel={part() === null ? "以后再说" : "取消"}
+      action={next.canInstall ? "更新并重启" : "打开下载页面"}
+      onAction={go}
+      busy={part() !== null}
+      error={failure()}
     >
       <If when={next.notes?.trim()}>
         {(notes) => (
@@ -69,9 +65,6 @@ export function Update() {
           <Progress label="下载进度" value={part() ?? 0} />
           <Text class="text-xs text-muted-foreground tabular-nums">{`已下载 ${Math.floor((part() ?? 0) * 100)}%`}</Text>
         </View>
-      </If>
-      <If when={failure()}>
-        <Text class="text-sm text-destructive">{failure()}</Text>
       </If>
     </Dialog>
   );

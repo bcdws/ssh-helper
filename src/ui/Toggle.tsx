@@ -3,11 +3,10 @@ import { Checkbox as BaseCheckbox, Switch as BaseSwitch } from "nsh/base";
 import { Icon } from "./Icon";
 import { focusRing } from "./tokens";
 
-export function Switch(props: { label: string; checked: boolean; onChange: (on: boolean) => void; disabled?: boolean }) {
+export function Switch(props: { label: string; checked: boolean; onChange: (on: boolean) => void }) {
   return (
     <BaseSwitch
       checked={props.checked}
-      disabled={props.disabled}
       onChange={({ checked }) => props.onChange(checked)}
       accessibilityLabel={props.label}
       class={`rounded-full ${focusRing}`}

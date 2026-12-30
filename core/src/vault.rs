@@ -307,6 +307,10 @@ fn unseal(key: &DataKey, sealed: &Sealed, aad: &str) -> Option<Zeroizing<Vec<u8>
     cipher.decrypt(&Nonce::from(nonce), Payload { msg: &data, aad: aad.as_bytes() }).ok().map(Zeroizing::new)
 }
 
+fn unseal_key(key: &DataKey, sealed: &Sealed, aad: &str) -> Option<DataKey> {
+    unseal(key, sealed, aad)?[..].try_into().ok().map(Zeroizing::new)
+}
+
 fn derive(password: &str, salt: &str, kdf: Kdf) -> Result<DataKey> {
     // Bounds: a tampered file must not make the app allocate the whole memory.
     if !(8 * 1024..=1024 * 1024).contains(&kdf.memory) || !(1..=20).contains(&kdf.passes) || !(1..=8).contains(&kdf.lanes) {
@@ -335,8 +339,7 @@ impl Pin {
 
     /// None for another PIN.
     fn open(&self, pin: &str) -> Result<Option<DataKey>> {
-        let plain = unseal(&derive(pin, &self.salt, self.kdf)?, &self.key, &associated("pin", self.kdf, &self.salt));
-        Ok(plain.and_then(|plain| plain[..].try_into().ok()).map(Zeroizing::new))
+        Ok(unseal_key(&derive(pin, &self.salt, self.kdf)?, &self.key, &associated("pin", self.kdf, &self.salt)))
     }
 }
 
@@ -360,12 +363,10 @@ impl KeptPin {
     }
 
     fn open(&self, chip: &dyn Chip, pin: &str) -> std::result::Result<DataKey, ChipError> {
-        let gone = |_| ChipError::Unavailable;
-        let wrapping = derive(pin, &self.salt, self.kdf).map_err(gone)?;
+        let wrapping = derive(pin, &self.salt, self.kdf).map_err(|_| ChipError::Unavailable)?;
         let kept = BASE64.decode(&self.secret).map_err(|_| ChipError::Unavailable)?;
         let secret = chip.open(&self.chip, &Self::auth(&wrapping), &kept)?;
-        let plain = unseal(&Self::joined(&wrapping, &secret), &self.key, &associated("kept-pin", self.kdf, &self.salt));
-        plain.and_then(|plain| plain[..].try_into().ok()).map(Zeroizing::new).ok_or(ChipError::Unavailable)
+        unseal_key(&Self::joined(&wrapping, &secret), &self.key, &associated("kept-pin", self.kdf, &self.salt)).ok_or(ChipError::Unavailable)
     }
 }
 
@@ -461,6 +462,10 @@ impl File {
     }
 }
 
+pub fn write_json(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
+    write_atomic(path, &serde_json::to_vec_pretty(value).expect("plain data serializes"))
+}
+
 /// Replace `path` as a whole: a crash leaves either the old file or the new one.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -486,7 +491,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// The time now, for the name of a copy: `20261230-093000Z`.
 pub fn stamp() -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_secs());
+    let [year, month, day, hour, minute, second] = calendar();
+    format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}Z")
+}
+
+/// Year, month, day, hour, minute and second now, in UTC.
+pub fn calendar() -> [u64; 6] {
+    let now = crate::activity::now() / 1000;
     let (days, seconds) = (now / 86400 + 719_468, now % 86400);
     // Days to a date, counting years from March.
     let (era, day) = (days / 146_097, days % 146_097);
@@ -494,8 +505,7 @@ pub fn stamp() -> String {
     let day = day - (365 * year + year / 4 - year / 100);
     let month = (5 * day + 2) / 153;
     let (day, month) = (day - (153 * month + 2) / 5 + 1, if month < 10 { month + 3 } else { month - 9 });
-    let year = era * 400 + year + u64::from(month <= 2);
-    format!("{year:04}{month:02}{day:02}-{:02}{:02}{:02}Z", seconds / 3600, seconds / 60 % 60, seconds % 60)
+    [era * 400 + year + u64::from(month <= 2), month, day, seconds / 3600, seconds / 60 % 60, seconds % 60]
 }
 
 // ── the vault ───────────────────────────────────────────────────────────────
@@ -567,8 +577,7 @@ impl Vault {
     }
 
     fn save(&self, file: &File) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(file).expect("plain data serializes");
-        write_atomic(&self.path, &bytes).map_err(|_| VaultError::Write)
+        write_json(&self.path, file).map_err(|_| VaultError::Write)
     }
 
     /// The header, for a derivation that runs without holding the lock.
@@ -682,8 +691,7 @@ impl Vault {
     }
 
     fn save_pin(&self, kept: &KeptPin) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(kept).expect("plain data serializes");
-        write_atomic(&self.path.with_file_name(PIN_FILE), &bytes).map_err(|_| VaultError::Write)
+        write_json(&self.path.with_file_name(PIN_FILE), kept).map_err(|_| VaultError::Write)
     }
 
     fn forget_pin(&self, state: &mut State) {
@@ -755,10 +763,7 @@ impl Vault {
 
     fn seal_pin(&self, data_key: &DataKey, pin: &str) -> Result<()> {
         let sealed = Pin::new(pin, data_key)?;
-        self.update(|contents| {
-            contents.pin = Some(sealed.clone());
-            Ok::<(), VaultError>(())
-        })?;
+        self.edit(|contents| contents.pin = Some(sealed.clone()))?;
         let mut state = self.state();
         self.forget_pin(&mut state);
         (state.pin, state.left) = (Some(sealed), PIN_TRIES);
@@ -766,10 +771,7 @@ impl Vault {
     }
 
     pub fn clear_pin(&self) -> Result<()> {
-        self.update(|contents| {
-            contents.pin = None;
-            Ok::<(), VaultError>(())
-        })?;
+        self.edit(|contents| contents.pin = None)?;
         let mut state = self.state();
         self.forget_pin(&mut state);
         state.pin = None;
@@ -839,6 +841,14 @@ impl Vault {
 
     pub fn read<T>(&self, read: impl FnOnce(&Contents) -> T) -> Result<T> {
         self.state().open.as_ref().map(|open| read(&open.contents)).ok_or(VaultError::Locked)
+    }
+
+    /// `update`, for a change that cannot be refused.
+    pub fn edit(&self, edit: impl FnOnce(&mut Contents)) -> Result<()> {
+        self.update(|contents| {
+            edit(contents);
+            Ok(())
+        })
     }
 
     /// Change the contents. Nothing changes when `edit` or the write fails.

@@ -6,11 +6,11 @@
 
 use crate::capture::{Capture, PID_REPORT, RemoteShell, Stderr};
 use crate::errors::{Code, Failure, Result};
-use crate::hostkey::{self, Verdict};
+use crate::hostkey;
 use crate::re;
 use crate::redact::one_line;
 use russh::client::{self, AuthResult, Handle, Msg};
-use russh::keys::{Algorithm, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::keys::{Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, ChannelWriteHalf, Sig};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -138,10 +138,9 @@ impl client::Handler for Verifier {
         // Certificates are never requested, so one here is not trusted.
         let PublicKeyOrCertificate::PublicKey { key, .. } = key else { return Ok(false) };
         let offered = hostkey::encode(key);
-        let verdict = hostkey::judge(&offered, &self.trusted);
         let mut seen = lock(&self.seen);
-        if let Verdict::Mismatch { expected } = verdict {
-            seen.mismatch = Some(OfferedKey { host_id: self.host_id.clone(), offered, expected });
+        if !hostkey::accepts(&offered, &self.trusted) {
+            seen.mismatch = Some(OfferedKey { host_id: self.host_id.clone(), offered, expected: self.trusted.clone() });
             return Ok(false);
         }
         if !self.pinned {
@@ -155,7 +154,6 @@ struct Live {
     handle: Handle<Verifier>,
     /// The connections to the jump hosts, which carry this one.
     _hops: Vec<Handle<Verifier>>,
-    since: Instant,
 }
 
 /// Which failure a transport error during the handshake is.
@@ -171,6 +169,14 @@ fn handshake_failure(error: &russh::Error) -> Code {
         },
         _ => Code::Error,
     }
+}
+
+/// The hash to sign with, for the kind of key that leaves a choice.
+async fn rsa_hash(handle: &Handle<Verifier>, algorithm: Algorithm) -> Option<HashAlg> {
+    if !algorithm.is_rsa() {
+        return None;
+    }
+    handle.best_supported_rsa_hash().await.ok().flatten().flatten()
 }
 
 async fn agent_login(handle: &mut Handle<Verifier>, user: &str) -> Result<bool> {
@@ -196,10 +202,7 @@ async fn agent_login(handle: &mut Handle<Verifier>, user: &str) -> Result<bool> 
         return Err(Failure::new(Code::KeyUnusable, "ssh-agent holds no key"));
     }
     for key in keys {
-        let hash = match key.algorithm() {
-            Algorithm::Rsa { .. } => handle.best_supported_rsa_hash().await.ok().flatten().flatten(),
-            _ => None,
-        };
+        let hash = rsa_hash(handle, key.algorithm()).await;
         // An agent that declines one key may still hold the right one.
         if let Ok(result) = handle.authenticate_publickey_with(user, key, hash, &mut agent).await
             && result.success()
@@ -245,10 +248,7 @@ async fn login(handle: &mut Handle<Verifier>, target: &Target) -> Result<()> {
     let lost = |error: russh::Error| Failure::new(handshake_failure(&error), error.to_string());
     let (accepted, what) = match &target.auth {
         Auth::Key(key) => {
-            let hash = match key.algorithm() {
-                Algorithm::Rsa { .. } => handle.best_supported_rsa_hash().await.ok().flatten().flatten(),
-                _ => None,
-            };
+            let hash = rsa_hash(handle, key.algorithm()).await;
             let result = handle.authenticate_publickey(&target.user, PrivateKeyWithHashAlg::new(key.clone(), hash)).await.map_err(lost)?;
             (result.success(), "key")
         }
@@ -345,10 +345,7 @@ struct Stats {
     last_error: Option<String>,
     last_code: Option<Code>,
     offered: Option<OfferedKey>,
-    last_used: Option<Instant>,
     last_command: Option<(String, Instant)>,
-    commands: u64,
-    call_failures: u64,
     last_failure: Option<CallFailure>,
 }
 
@@ -356,17 +353,12 @@ struct Stats {
 #[derive(Clone)]
 pub struct Status {
     pub state: &'static str,
-    pub connected_seconds: u64,
-    pub idle_seconds: Option<u64>,
     pub connects: u64,
     pub last_error: Option<String>,
     pub last_code: Option<Code>,
     pub offered: Option<OfferedKey>,
     pub last_command: Option<(String, u64)>,
-    pub commands: u64,
-    pub call_failures: u64,
     pub last_failure: Option<CallFailure>,
-    pub sessions: Vec<(String, String)>,
     pub running: usize,
 }
 
@@ -416,10 +408,6 @@ impl Connection {
         stats.last_failure = None;
     }
 
-    fn touch(&self) {
-        lock(&self.stats).last_used = Some(Instant::now());
-    }
-
     pub fn is_connected(&self) -> bool {
         lock(&self.current).as_ref().is_some_and(|live| !live.handle.is_closed())
     }
@@ -466,8 +454,7 @@ impl Connection {
                 stats.last_error = None;
                 stats.last_code = None;
                 stats.offered = None;
-                stats.last_used = Some(Instant::now());
-                let live = Arc::new(Live { handle, _hops: hops, since: Instant::now() });
+                let live = Arc::new(Live { handle, _hops: hops });
                 *slot = Some(live.clone());
                 *lock(&self.current) = Some(live.clone());
                 Ok(live)
@@ -510,38 +497,28 @@ impl Connection {
     }
 
     pub fn note_command(&self, text: &str) {
-        let mut stats = lock(&self.stats);
-        stats.commands += 1;
-        stats.last_command = Some((one_line(text, 160), Instant::now()));
+        lock(&self.stats).last_command = Some((one_line(text, 160), Instant::now()));
     }
 
     pub fn note_failure(&self, tool: &'static str, code: Code, message: &str) {
-        let mut stats = lock(&self.stats);
-        stats.call_failures += 1;
-        stats.last_failure = Some(CallFailure { tool, code, message: one_line(message, 300), at: Instant::now() });
+        lock(&self.stats).last_failure = Some(CallFailure { tool, code, message: one_line(message, 300), at: Instant::now() });
     }
 
     fn status(&self) -> Status {
         let stats = lock(&self.stats).clone();
-        let since = lock(&self.current).as_ref().filter(|live| !live.handle.is_closed()).map(|live| live.since);
         Status {
-            state: match (since, stats.connecting) {
-                (Some(_), _) => "ready",
-                (None, true) => "connecting",
-                (None, false) if stats.last_error.is_some() => "down",
-                (None, false) => "idle",
+            state: match (self.is_connected(), stats.connecting) {
+                (true, _) => "ready",
+                (false, true) => "connecting",
+                (false, false) if stats.last_error.is_some() => "down",
+                (false, false) => "idle",
             },
-            connected_seconds: since.map_or(0, |since| since.elapsed().as_secs()),
-            idle_seconds: stats.last_used.map(|at| at.elapsed().as_secs()),
             connects: stats.connects,
             last_error: stats.last_error,
             last_code: stats.last_code,
             offered: stats.offered,
             last_command: stats.last_command.map(|(text, at)| (text, at.elapsed().as_secs())),
-            commands: stats.commands,
-            call_failures: stats.call_failures,
             last_failure: stats.last_failure,
-            sessions: lock(&self.sessions).keys().map(|(owner, name)| (name.clone(), owner.clone())).collect(),
             running: MAX_CHANNELS - self.slots.available_permits(),
         }
     }
@@ -567,7 +544,6 @@ impl Connection {
     /// An SFTP session on this connection.
     pub async fn sftp(&self) -> Result<russh_sftp::client::SftpSession> {
         const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
-        self.touch();
         let live = self.ensure().await?;
         let failed = |message: String| Failure::new(Code::TransportLost, format!("cannot open an SFTP session: {message}"));
         let open = async {
@@ -598,7 +574,6 @@ impl Connection {
             permit = self.slots.clone().acquire_owned() => permit.expect("the semaphore is never closed"),
             () = cancel.cancelled() => return Err(Failure::cancelled()),
         };
-        self.touch();
         let deadline = Instant::now() + request.timeout;
         let mut retried = false;
         let (live, channel) = loop {
@@ -723,7 +698,6 @@ impl Connection {
         out.stderr.push(&own);
         out.trailer = stderr.trailer();
         out.lost = !closed && !refused && stopping.is_none() && out.exit_code.is_none();
-        self.touch();
         drop(permit);
         if out.lost {
             self.drop_live(&live).await;
@@ -833,18 +807,8 @@ fn terminator(command: &str) -> String {
 
 /// `2026-01-31_08-30-00`, in UTC.
 fn timestamp() -> String {
-    let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_secs());
-    let (days, rest) = ((seconds / 86400) as i64, seconds % 86400);
-    // Civil date from days since 1970 (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}_{:02}-{:02}-{:02}", rest / 3600, rest / 60 % 60, rest % 60)
+    let [year, month, day, hour, minute, second] = crate::vault::calendar();
+    format!("{year:04}-{month:02}-{day:02}_{hour:02}-{minute:02}-{second:02}")
 }
 
 /// Kills the session of `shell`, unless its PID now belongs to another process:

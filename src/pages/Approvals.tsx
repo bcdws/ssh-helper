@@ -3,6 +3,7 @@ import { approvals, call, codeOf, reason, settings } from "../core/store";
 import { span } from "../core/text";
 import type { Approval } from "../core/types";
 import { Button, Empty, Notice, Page } from "../ui";
+import { action } from "../ui/action";
 import { UnlockForm } from "./Gate";
 import { createProof, ProofField } from "./Proof";
 
@@ -16,7 +17,6 @@ export function Request(props: { entry: Approval }) {
   const { id, kind } = props.entry;
   const proof = createProof();
   const error = signal<string | null>(null);
-  const busy = signal(false);
   const settled = signal(false);
   const timer = setTimeout(() => settled.set(true), SETTLE);
   cleanup(() => clearTimeout(timer));
@@ -25,21 +25,15 @@ export function Request(props: { entry: Approval }) {
 
   const time = () => span(settings()?.grantMinutes ?? 10);
 
-  const answer = async (approve: boolean, remember = false) => {
-    if (busy() || !settled()) return;
+  const { busy, start: answer } = action(async (approve: boolean, remember?: boolean) => {
+    if (!settled()) return;
     const given = approve && guarded() ? proof.read() : {};
-    if (!given) return;
-    busy.set(true);
-    try {
-      await call("approval.answer", { id, approve, remember, ...given });
-    } catch (failure) {
-      if (codeOf(failure) === "gone") return;
-      if (guarded()) proof.refuse(failure);
-      else error.set(reason(failure));
-    } finally {
-      busy.set(false);
-    }
-  };
+    if (given) await call("approval.answer", { id, approve, remember: !!remember, ...given });
+  }, (failure) => {
+    if (codeOf(failure) === "gone") return;
+    if (guarded()) proof.refuse(failure);
+    else error.set(reason(failure));
+  });
 
   return (
     <View class="min-h-0 shrink gap-3" style={arriving.style}>

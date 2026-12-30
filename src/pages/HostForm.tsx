@@ -1,7 +1,8 @@
 import { signal, View } from "nsh";
 import { call, hosts, keys, reason } from "../core/store";
 import type { AuthKind, Host } from "../core/types";
-import { Button, Checkbox, Dialog, Field, Select, Segments } from "../ui";
+import { Checkbox, Dialog, Field, Select, Segments } from "../ui";
+import { action } from "../ui/action";
 import { Labeled } from "../ui/Field";
 
 const AUTH: { value: AuthKind; title: string }[] = [
@@ -26,7 +27,6 @@ export function HostForm(props: { host: Host | null; onClose: () => void }) {
   const hidden = signal(host?.hidden ?? false);
   const tried = signal(false);
   const failure = signal<string | null>(null);
-  const busy = signal(false);
 
   const missing = (value: string, text: string) => (tried() && !value.trim() ? text : null);
   const badPort = () => (tried() && !(Number(port()) >= 1 && Number(port()) <= 65535) ? "1 到 65535" : null);
@@ -37,46 +37,33 @@ export function HostForm(props: { host: Host | null; onClose: () => void }) {
     ...hosts().filter((other) => other.id !== host?.id).map((other) => ({ value: other.id, title: other.alias })),
   ];
 
-  const save = async () => {
+  const save = action(async () => {
     tried.set(true);
-    if (!alias().trim() || !address().trim() || !user().trim() || badPort() || badKey() || badPassword() || busy()) return;
-    busy.set(true);
+    if (!alias().trim() || !address().trim() || !user().trim() || badPort() || badKey() || badPassword()) return;
     failure.set(null);
-    try {
-      await call("host.save", {
-        id: host?.id,
-        alias: alias().trim(),
-        host: address().trim(),
-        port: Number(port()),
-        user: user().trim(),
-        auth: auth(),
-        keyId: auth() === "key" ? keyId() : null,
-        jumpId: jumpId() || null,
-        remark: remark().trim(),
-        hidden: hidden(),
-        password: auth() === "password" && password() ? password() : undefined,
-      });
-      props.onClose();
-    } catch (error) {
-      failure.set(reason(error));
-    } finally {
-      busy.set(false);
-    }
-  };
+    await call("host.save", {
+      id: host?.id,
+      alias: alias().trim(),
+      host: address().trim(),
+      port: Number(port()),
+      user: user().trim(),
+      auth: auth(),
+      keyId: auth() === "key" ? keyId() : null,
+      jumpId: jumpId() || null,
+      remark: remark().trim(),
+      hidden: hidden(),
+      password: auth() === "password" && password() ? password() : undefined,
+    });
+    props.onClose();
+  }, (error) => failure.set(reason(error)));
 
   return (
     <Dialog
-      open
       onClose={props.onClose}
       title={host ? `编辑 ${host.alias}` : "添加主机"}
-      footer={
-        <>
-          <Button onPress={props.onClose}>取消</Button>
-          <Button variant="primary" onPress={save} loading={busy()}>
-            保存
-          </Button>
-        </>
-      }
+      action="保存"
+      onAction={save.start}
+      busy={save.busy()}
     >
       <Field
         label="别名"

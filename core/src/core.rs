@@ -4,7 +4,7 @@
 use crate::activity::Activity;
 use crate::approvals::Approvals;
 use crate::pool::{Auth, HostKeys, Pool, Target, lock};
-use crate::vault::{AuthKind, Contents, Host, Vault, VaultError};
+use crate::vault::{AuthKind, Contents, Host, Vault};
 use russh::keys::PrivateKey;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -38,11 +38,10 @@ struct Pins {
 
 impl HostKeys for Pins {
     fn pin(&self, host_id: &str, key: &str) {
-        let saved = self.vault.update(|contents| {
+        let saved = self.vault.edit(|contents| {
             if let Some(host) = contents.hosts.iter_mut().find(|host| host.id == host_id && host.host_key.is_none()) {
                 host.host_key = Some(key.to_string());
             }
-            Ok::<(), VaultError>(())
         });
         if let Err(error) = saved {
             eprintln!("cannot save a host key: {}", error.code());

@@ -32,37 +32,22 @@ function Loosen(props: { change: Change; onClose: () => void }) {
   const { approval, grantMinutes } = props.change;
   const minutes = grantMinutes ?? settings()?.grantMinutes ?? 10;
   const proof = createProof();
-  const busy = signal(false);
-  const save = async () => {
-    if (busy()) return;
+  const save = action(async () => {
     const given = proof.read();
     if (!given) return;
-    busy.set(true);
-    try {
-      await call("settings.save", { ...props.change, ...given });
-      props.onClose();
-    } catch (failure) {
-      proof.refuse(failure);
-    } finally {
-      busy.set(false);
-    }
-  };
+    await call("settings.save", { ...props.change, ...given });
+    props.onClose();
+  }, proof.refuse);
   return (
     <Dialog
-      open
       onClose={props.onClose}
       title={`改为“${approval ? approvals().find((option) => option.value === approval)?.title : span(minutes)}”`}
       description={approval ? approvalHelp(approval, minutes) : grantHelp(minutes)}
-      footer={
-        <>
-          <Button onPress={props.onClose}>取消</Button>
-          <Button variant="primary" onPress={save} loading={busy()}>
-            更改
-          </Button>
-        </>
-      }
+      action="更改"
+      onAction={save.start}
+      busy={save.busy()}
     >
-      <ProofField proof={proof} autoFocus onSubmit={save} />
+      <ProofField proof={proof} autoFocus onSubmit={save.start} />
     </Dialog>
   );
 }
@@ -75,38 +60,24 @@ function ChangePassword(props: { onClose: () => void }) {
   const refused = signal<string | null>(null);
   const short = () => (tried() && [...next()].length < 8 ? "至少 8 个字符" : null);
   const differs = () => (tried() && again() !== next() ? "两次输入不一致" : null);
-  const busy = signal(false);
-  const save = async () => {
+  const save = action(async () => {
     tried.set(true);
-    if (short() || differs() || busy()) return;
-    busy.set(true);
-    try {
-      await call("vault.changePassword", { current: current(), next: next() });
-      props.onClose();
-      notify("ok", "主密码已更改");
-    } catch (error) {
-      refused.set(reason(error));
-    } finally {
-      busy.set(false);
-    }
-  };
+    if (short() || differs()) return;
+    await call("vault.changePassword", { current: current(), next: next() });
+    props.onClose();
+    notify("ok", "主密码已更改");
+  }, (error) => refused.set(reason(error)));
   return (
     <Dialog
-      open
       onClose={props.onClose}
       title="更改主密码"
-      footer={
-        <>
-          <Button onPress={props.onClose}>取消</Button>
-          <Button variant="primary" onPress={save} loading={busy()}>
-            更改
-          </Button>
-        </>
-      }
+      action="更改"
+      onAction={save.start}
+      busy={save.busy()}
     >
       <Field label="当前主密码" masked autoFocus value={current()} onChange={current.set} error={refused()} />
       <Field label="新主密码" masked value={next()} onChange={next.set} error={short()} />
-      <Field label="再输入一次" masked value={again()} onChange={again.set} error={differs()} onSubmit={save} />
+      <Field label="再输入一次" masked value={again()} onChange={again.set} error={differs()} onSubmit={save.start} />
     </Dialog>
   );
 }

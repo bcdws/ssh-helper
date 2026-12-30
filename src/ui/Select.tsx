@@ -9,16 +9,19 @@ export interface Option {
   title: string;
 }
 
-function Control(props: {
+export function Select(props: {
   label: string;
   options: Option[];
   value: string | null;
   onChange: (value: string) => void;
   placeholder?: string;
-  invalid?: boolean;
+  error?: string | null;
+  /** The label is only spoken: the row around it shows it. */
+  bare?: boolean;
+  class?: string;
 }) {
   const chosen = () => props.options.find((option) => option.value === props.value)?.title;
-  return (
+  const control = () => (
     <Base
       items={props.options}
       value={props.value}
@@ -41,7 +44,7 @@ function Control(props: {
       )}
       trigger={
         <View
-          class={`${field} ${fieldBorder(!!props.invalid)} flex-row items-center justify-between gap-2 transition-colors duration-[120ms] hover:bg-accent active:bg-accent-active ${focusRing}`}
+          class={`${field} ${fieldBorder(!!props.error)} flex-row items-center justify-between gap-2 transition-colors duration-[120ms] hover:bg-accent active:bg-accent-active ${focusRing}`}
         >
           <Text class={`flex-1 truncate text-sm ${chosen() ? "text-foreground" : "text-muted-foreground"}`}>
             {chosen() ?? props.placeholder ?? "请选择"}
@@ -51,34 +54,10 @@ function Control(props: {
       }
     />
   );
-}
-
-export function Select(props: {
-  label: string;
-  options: Option[];
-  value: string | null;
-  onChange: (value: string) => void;
-  placeholder?: string;
-  help?: string;
-  error?: string | null;
-  /** The label is only spoken: the row around it shows it. */
-  bare?: boolean;
-  class?: string;
-}) {
-  const control = () => (
-    <Control
-      label={props.label}
-      options={props.options}
-      value={props.value}
-      onChange={props.onChange}
-      placeholder={props.placeholder}
-      invalid={!!props.error}
-    />
-  );
   return props.bare ? (
     <View class={props.class}>{control()}</View>
   ) : (
-    <Labeled label={props.label} help={props.help} error={props.error} class={props.class}>
+    <Labeled label={props.label} error={props.error} class={props.class}>
       {control()}
     </Labeled>
   );

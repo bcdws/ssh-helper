@@ -4,6 +4,7 @@ import { signal, Text, View } from "nsh";
 import { TitleBar } from "nsh/base";
 import { call, coreFault, coreState, reason, restart, vault } from "../core/store";
 import { Button, Field, Icon, SchemeButton, Spinner } from "../ui";
+import { action } from "../ui/action";
 import { installing } from "../core/updates";
 import { Restore } from "./Backup";
 import { createProof, ProofField } from "./Proof";
@@ -28,25 +29,16 @@ function Panel(props: { title: string; help: string; children: JSX.Element }) {
 /** Opens the vault with the master password or the PIN. */
 export function UnlockForm(props: { autoFocus?: boolean }) {
   const proof = createProof();
-  const busy = signal(false);
-  const unlock = async () => {
-    if (busy()) return;
+  const unlock = action(async () => {
     const given = proof.read();
     if (!given) return;
-    busy.set(true);
-    try {
-      await call("vault.unlock", given);
-      proof.edit("");
-    } catch (failure) {
-      proof.refuse(failure);
-    } finally {
-      busy.set(false);
-    }
-  };
+    await call("vault.unlock", given);
+    proof.edit("");
+  }, proof.refuse);
   return (
     <View class="gap-4">
-      <ProofField proof={proof} autoFocus={props.autoFocus} onSubmit={unlock} eager />
-      <Button variant="primary" onPress={unlock} loading={busy()}>
+      <ProofField proof={proof} autoFocus={props.autoFocus} onSubmit={unlock.start} eager />
+      <Button variant="primary" onPress={unlock.start} loading={unlock.busy()}>
         解锁
       </Button>
     </View>
@@ -70,27 +62,18 @@ function Setup() {
   const again = signal("");
   const tried = signal(false);
   const failure = signal<string | null>(null);
-  const busy = signal(false);
   const short = () => (tried() && [...password()].length < 8 ? "至少 8 个字符" : null);
   const differs = () => (tried() && again() !== password() ? "两次输入不一致" : null);
-  const create = async () => {
+  const create = action(async () => {
     tried.set(true);
-    if (short() || differs() || busy()) return;
-    busy.set(true);
-    try {
-      await call("vault.create", { password: password() });
-    } catch (error) {
-      failure.set(reason(error));
-    } finally {
-      busy.set(false);
-    }
-  };
+    if (!short() && !differs()) await call("vault.create", { password: password() });
+  }, (error) => failure.set(reason(error)));
   return (
     <Panel title="设置主密码" help="主机和私钥用它加密，只存在这台电脑上。忘记后无法找回。">
       <View class="gap-4">
         <Field label="主密码" masked autoFocus value={password()} onChange={password.set} error={short() ?? failure()} />
-        <Field label="再输入一次" masked value={again()} onChange={again.set} error={differs()} onSubmit={create} />
-        <Button variant="primary" onPress={create} loading={busy()}>
+        <Field label="再输入一次" masked value={again()} onChange={again.set} error={differs()} onSubmit={create.start} />
+        <Button variant="primary" onPress={create.start} loading={create.busy()}>
           开始使用
         </Button>
         <RestoreButton />

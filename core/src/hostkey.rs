@@ -6,16 +6,6 @@ use hmac::{Hmac, Mac};
 use russh::keys::{Algorithm, PublicKey};
 use std::path::Path;
 
-#[derive(Debug, PartialEq)]
-pub enum Verdict {
-    Match,
-    /// Nothing is known about this host yet.
-    Unknown,
-    Mismatch {
-        expected: Vec<String>,
-    },
-}
-
 /// `ssh-ed25519 AAAA…`, without the comment.
 pub fn encode(key: &PublicKey) -> String {
     let mut key = key.clone();
@@ -63,14 +53,9 @@ pub fn trusted_keys(pin: Option<&str>, known_hosts: Option<&Path>, host: &str, p
     }
 }
 
-pub fn judge(offered: &str, trusted: &[String]) -> Verdict {
-    if trusted.is_empty() {
-        Verdict::Unknown
-    } else if trusted.iter().any(|key| key == offered) {
-        Verdict::Match
-    } else {
-        Verdict::Mismatch { expected: trusted.to_vec() }
-    }
+/// Whether the key offered may be used. With nothing trusted, nothing is known about the host yet.
+pub fn accepts(offered: &str, trusted: &[String]) -> bool {
+    trusted.is_empty() || trusted.iter().any(|key| key == offered)
 }
 
 /// The algorithms to offer, those of a trusted key first: a server that also
@@ -105,9 +90,8 @@ mod tests {
         assert!(known_keys(&text, "192.0.2.6", 22).is_empty());
         assert!(known_keys(&text, "192.0.2.5", 2222).is_empty(), "another port is another machine");
         assert_eq!(known_keys(&text, "192.0.2.7", 22), ["ssh-ed25519 CCC"]);
-        assert_eq!(judge("a b", &[]), Verdict::Unknown);
-        assert_eq!(judge("a b", &["a b".into()]), Verdict::Match);
-        assert!(matches!(judge("a b", &["a c".into()]), Verdict::Mismatch { .. }));
+        assert!(accepts("a b", &[]) && accepts("a b", &["a c".into(), "a b".into()]));
+        assert!(!accepts("a b", &["a c".into()]));
     }
 
     #[test]

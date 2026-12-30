@@ -618,6 +618,14 @@ fn has_flag(tokens: &[&str], letter: char, long: &str) -> bool {
     })
 }
 
+/// The segment's words, where its own command is, and that command's name.
+fn command_of(segment: &str) -> (Vec<&str>, usize, &str) {
+    let tokens = tokens_of(segment);
+    let head = head_index(&tokens);
+    let name = base_name(tokens.get(head).copied().unwrap_or(""));
+    (tokens, head, name)
+}
+
 fn after<'s, 't>(tokens: &'s [&'t str], index: usize) -> &'s [&'t str] {
     tokens.get(index + 1..).unwrap_or(&[])
 }
@@ -720,9 +728,7 @@ fn overwrites(segment: &str, context: &Context) -> bool {
         return true;
     }
 
-    let tokens = tokens_of(segment);
-    let head = head_index(&tokens);
-    let name = base_name(tokens.get(head).copied().unwrap_or(""));
+    let (tokens, head, name) = command_of(segment);
     let rest = after(&tokens, head);
     let args = |value_options: &[&str]| operands(&tokens, head + 1, value_options);
     match name {
@@ -794,9 +800,7 @@ fn names_device(words: &[&str], context: &Context) -> bool {
 }
 
 fn formats_disk(segment: &str, context: &Context) -> bool {
-    let tokens = tokens_of(segment);
-    let head = head_index(&tokens);
-    let name = base_name(tokens.get(head).copied().unwrap_or(""));
+    let (tokens, head, name) = command_of(segment);
     let rest = after(&tokens, head);
     let words = operands(&tokens, head + 1, &[]);
     let first = words.first().copied().unwrap_or("");
@@ -822,8 +826,7 @@ fn formats_disk(segment: &str, context: &Context) -> bool {
 }
 
 fn removes_essential(segment: &str) -> bool {
-    let tokens = tokens_of(segment);
-    let head = head_index(&tokens);
+    let (tokens, head, name) = command_of(segment);
     let rest = after(&tokens, head);
     let essential = || {
         rest.iter().any(|word| {
@@ -833,7 +836,7 @@ fn removes_essential(segment: &str) -> bool {
             )
         })
     };
-    match base_name(tokens.get(head).copied().unwrap_or("")) {
+    match name {
         "dpkg" => {
             rest.iter().any(|word| matches!(*word, "-r" | "-p" | "--remove" | "--purge"))
                 && rest.iter().any(|word| matches!(*word, "--force-remove-essential" | "--force-all"))

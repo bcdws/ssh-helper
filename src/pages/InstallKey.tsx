@@ -2,8 +2,9 @@
 import { effect, signal, Text, View } from "nsh";
 import { call, codeOf, reason } from "../core/store";
 import type { InstallPlan, Key } from "../core/types";
-import { Button, Code, Dialog, Field, Notice, notify, Select } from "../ui";
-import { createProof, ProofField } from "./Proof";
+import { Code, Dialog, Field, Notice, notify, Select } from "../ui";
+import { action } from "../ui/action";
+import { createProof, isRefusal, ProofField } from "./Proof";
 
 export function InstallKey(props: { item: Key; onClose: () => void }) {
   const places = signal<{ value: string; title: string }[]>([]);
@@ -13,7 +14,6 @@ export function InstallKey(props: { item: Key; onClose: () => void }) {
   const plan = signal<InstallPlan | null>(null);
   const failure = signal<{ code: string; message: string } | null>(null);
   const proof = createProof();
-  const busy = signal(false);
   const fail = (error: unknown) => failure.set({ code: codeOf(error), message: reason(error) });
   const failed = (...codes: string[]) => {
     const now = failure();
@@ -48,39 +48,31 @@ export function InstallKey(props: { item: Key; onClose: () => void }) {
   });
 
   const done = () => plan()?.installed && !plan()?.config;
-  const install = async () => {
+  const install = action(async () => {
     const agreed = plan();
-    if (busy() || !agreed || done()) return;
+    if (!agreed || done()) return;
     const given = proof.read();
     if (!given) return;
-    busy.set(true);
-    try {
-      await call("key.install", { ...order(), config: agreed.config, ...given });
-      const where = places().find((option) => option.value === place())?.title;
-      props.onClose();
-      notify("ok", `已安装到 ${where} 的 ~/.ssh/${file().trim()}`);
-    } catch (error) {
-      if (codeOf(error) === "changed") await look();
-      if (["bad_password", "bad_pin", "pin_off"].includes(codeOf(error))) proof.refuse(error);
-      else fail(error);
-    } finally {
-      busy.set(false);
-    }
-  };
+    await call("key.install", { ...order(), config: agreed.config, ...given });
+    const where = places().find((option) => option.value === place())?.title;
+    props.onClose();
+    notify("ok", `已安装到 ${where} 的 ~/.ssh/${file().trim()}`);
+  }, async (error) => {
+    if (codeOf(error) === "changed") await look();
+    if (isRefusal(error)) proof.refuse(error);
+    else fail(error);
+  });
   return (
     <Dialog
-      open
       onClose={props.onClose}
       title={`安装 ${props.item.name} 到本机`}
       description="写到 ~/.ssh，给这台电脑上的 git 使用。写出去之后，本机的其他程序（包括 AI）也能读到它。"
-      footer={
-        <>
-          <Button onPress={props.onClose}>{done() ? "关闭" : "取消"}</Button>
-          <Button variant="primary" onPress={install} loading={busy()} disabled={!plan() || !!done()}>
-            安装
-          </Button>
-        </>
-      }
+      cancel={done() ? "关闭" : "取消"}
+      action="安装"
+      onAction={install.start}
+      busy={install.busy()}
+      disabled={!plan() || !!done()}
+      error={failed("", "gone", "changed", "install", "missing", "locked", "key_unreadable")}
     >
       <View class="flex-row items-start gap-3">
         <Select class="min-w-0 flex-1" label="位置" options={places()} value={place()} onChange={place.set} error={failed("place")} />
@@ -109,12 +101,9 @@ export function InstallKey(props: { item: Key; onClose: () => void }) {
         </Notice>
       </If>
       <If when={done()} else={
-        <ProofField proof={proof} onSubmit={install} />
+        <ProofField proof={proof} onSubmit={install.start} />
       }>
         <Text class="text-sm text-muted-foreground">这把密钥已经在那里了，不用再安装。</Text>
-      </If>
-      <If when={failed("", "gone", "changed", "install", "missing", "locked", "key_unreadable")}>
-        <Text class="text-sm text-destructive">{failure()?.message}</Text>
       </If>
     </Dialog>
   );

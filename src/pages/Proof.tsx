@@ -4,6 +4,9 @@ import { codeOf, pinDigits, reason } from "../core/store";
 import type { Proof } from "../core/types";
 import { Button, Digits, Field } from "../ui";
 
+/** Whether it is the password or the PIN that was wrong. */
+export const isRefusal = (failure: unknown) => ["bad_password", "bad_pin", "pin_off"].includes(codeOf(failure));
+
 export function createProof() {
   const text = signal("");
   const error = signal<string | null>(null);
@@ -36,7 +39,7 @@ export function createProof() {
     },
     refuse(failure: unknown) {
       error.set(reason(failure));
-      if (!["bad_password", "bad_pin", "pin_off"].includes(codeOf(failure))) return;
+      if (!isRefusal(failure)) return;
       refused.update((times) => times + 1);
       if (codeOf(failure) !== "bad_password") text.set("");
     },

@@ -200,7 +200,67 @@ struct Operation<'a> {
     /// What the user reads before allowing it.
     text: String,
     note: String,
+    /// The same, for the list of what was done.
+    summary: String,
 }
+
+/// Unlock, ask, then do it, and record how it went. `work` gets the entry in
+/// that list, and says how it ended unless the operation still runs.
+async fn perform<T: Future<Output = Result<(String, Ended)>>>(
+    core: &Core,
+    call: &Call,
+    operation: Operation<'_>,
+    guard: impl Fn(&Arc<Connection>) -> Result<()>,
+    work: impl FnOnce(Arc<Connection>, u64) -> T,
+) -> Result<String> {
+    let Operation { tool, alias, .. } = operation;
+    unlocked(core, call, tool, alias, &operation.text).await?;
+    find(core, alias)?;
+    let activity = core.activity.start(&call.client, alias, tool, &operation.summary);
+    let mut dropped = Dropped { core, activity: Some(activity) };
+    let mut used = None;
+    let done = match allowed(core, call, &operation, guard).await {
+        Ok((connection, remark)) => {
+            core.activity.running(activity);
+            used = Some(connection.clone());
+            work(connection, activity).await.map(|(body, ended)| (if remark.is_empty() { body } else { format!("[note] {alias}: {remark}\n{body}") }, ended))
+        }
+        Err(failure) => Err(failure),
+    };
+    dropped.activity = None;
+    match done {
+        Ok((body, ended)) => {
+            if let Some((state, detail)) = ended {
+                core.activity.end(activity, state, &detail);
+            }
+            Ok(body)
+        }
+        Err(failure) => {
+            core.activity.end(activity, failure.code.as_str(), &failure.message);
+            if let Some(connection) = used {
+                connection.note_failure(tool, failure.code, &failure.message);
+            }
+            Err(failure)
+        }
+    }
+}
+
+/// Marks an activity as cancelled when its call is dropped halfway.
+struct Dropped<'a> {
+    core: &'a Core,
+    activity: Option<u64>,
+}
+
+impl Drop for Dropped<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.activity {
+            self.core.activity.end(id, Code::Cancelled.as_str(), "");
+        }
+    }
+}
+
+/// The state an activity ends in, with a detail; None while it still runs.
+type Ended = Option<(&'static str, String)>;
 
 /// Guard, then ask, then look at both again: the host, the session's directory
 /// or the settings may have changed while the user was deciding.
@@ -235,19 +295,6 @@ async fn allowed(core: &Core, call: &Call, operation: &Operation<'_>, guard: imp
     let connection = core.pool.connection(found.target);
     guard(&connection)?;
     Ok((connection, found.remark))
-}
-
-/// Record how a call on a host failed, for the window and for `ssh_hosts`.
-fn failed(core: &Core, activity: u64, connection: Option<&Connection>, tool: &'static str, failure: Failure) -> Failure {
-    core.activity.end(activity, failure.code.as_str(), &failure.message);
-    if let Some(connection) = connection {
-        connection.note_failure(tool, failure.code, &failure.message);
-    }
-    failure
-}
-
-fn with_note(alias: &str, remark: &str, body: String) -> String {
-    if remark.is_empty() { body } else { format!("[note] {alias}: {remark}\n{body}") }
 }
 
 // ── ssh_hosts ───────────────────────────────────────────────────────────────
@@ -304,9 +351,6 @@ async fn run(core: &Arc<Core>, args: &Value, call: Call) -> Result<String> {
         return Err(Failure::invalid("nothing ran: background starts a shell of its own, without the session's directory and variables; leave session out and cd inside the command"));
     }
     let expected_ms = number(args, "expectedMs")?;
-    unlocked(core, &call, TOOL, alias, command).await?;
-    find(core, alias)?;
-    let activity = core.activity.start(&call.client, alias, TOOL, command);
     let operation = Operation {
         tool: TOOL,
         alias,
@@ -316,6 +360,7 @@ async fn run(core: &Arc<Core>, args: &Value, call: Call) -> Result<String> {
             Some(name) => format!("会话 {}", spell_out(name).0),
             None => String::new(),
         },
+        summary: command.into(),
     };
     let guard = |connection: &Arc<Connection>| {
         let state = session.and_then(|name| connection.peek_session(&call.caller, name));
@@ -326,58 +371,17 @@ async fn run(core: &Arc<Core>, args: &Value, call: Call) -> Result<String> {
         };
         policy::evaluate(command, &shell).map_or(Ok(()), |denial| Err(Failure::new(Code::PolicyDenied, policy::format_denial(&denial, alias))))
     };
-    let mut asked = scopeguard(core, activity);
-    let (connection, remark) = match allowed(core, &call, &operation, guard).await {
-        Ok(allowed) => allowed,
-        Err(failure) => {
-            asked.done();
-            return Err(failed(core, activity, None, TOOL, failure));
+    let call = &call;
+    perform(core, call, operation, guard, |connection, activity| async move {
+        connection.note_command(command);
+        if background {
+            start_background(&connection, command, call).await
+        } else {
+            run_now(core, &connection, command, session, expected_ms, call, activity).await
         }
-    };
-    core.activity.running(activity);
-    connection.note_command(command);
-    let result = if background {
-        start_background(&connection, command, &call).await
-    } else {
-        run_now(core, &connection, command, session, expected_ms, &call, activity).await
-    };
-    asked.done();
-    match result {
-        Ok((body, state)) => {
-            if let Some((state, detail)) = state {
-                core.activity.end(activity, state, &detail);
-            }
-            Ok(with_note(alias, &remark, body))
-        }
-        Err(failure) => Err(failed(core, activity, Some(&connection), TOOL, failure)),
-    }
+    })
+    .await
 }
-
-/// Marks an activity as cancelled when its call is dropped halfway.
-struct Asked<'a> {
-    core: &'a Core,
-    activity: Option<u64>,
-}
-
-fn scopeguard(core: &Core, activity: u64) -> Asked<'_> {
-    Asked { core, activity: Some(activity) }
-}
-
-impl Asked<'_> {
-    fn done(&mut self) {
-        self.activity = None;
-    }
-}
-
-impl Drop for Asked<'_> {
-    fn drop(&mut self) {
-        if let Some(id) = self.activity {
-            self.core.activity.end(id, Code::Cancelled.as_str(), "");
-        }
-    }
-}
-
-type Ended = Option<(&'static str, String)>;
 
 async fn start_background(connection: &Arc<Connection>, command: &str, call: &Call) -> Result<(String, Ended)> {
     let started = connection.background(command, call.cancel.clone()).await?;
@@ -504,11 +508,8 @@ async fn transfer(core: &Core, args: &Value, call: Call) -> Result<String> {
         Direction::Upload => ("上传", format!("{local_text}\n→ {remote}")),
         Direction::Download => ("下载", format!("{remote}\n→ {local_text}")),
     };
-    unlocked(core, &call, TOOL, alias, &text).await?;
-    find(core, alias)?;
-    let activity = core.activity.start(&call.client, alias, TOOL, &format!("{verb} {}", text.replace('\n', " ")));
-    let mut asked = scopeguard(core, activity);
-    let operation = Operation { tool: TOOL, alias, text, note: verb.into() };
+    let summary = format!("{verb} {}", text.replace('\n', " "));
+    let operation = Operation { tool: TOOL, alias, text, note: verb.into(), summary };
     let guard = |connection: &Arc<Connection>| {
         let home = policy::home_for(&connection.target.user);
         match policy::protected_write_path(remote, &home).filter(|_| direction == Direction::Upload) {
@@ -516,23 +517,11 @@ async fn transfer(core: &Core, args: &Value, call: Call) -> Result<String> {
             None => Ok(()),
         }
     };
-    let (connection, remark) = match allowed(core, &call, &operation, guard).await {
-        Ok(allowed) => allowed,
-        Err(failure) => {
-            asked.done();
-            return Err(failed(core, activity, None, TOOL, failure));
-        }
-    };
-    core.activity.running(activity);
-    let request = Transfer { direction, local, remote: transfer::from_home(remote), create_dirs: true, timeout: TRANSFER_TIMEOUT, cancel: call.cancel.clone() };
-    let moved = transfer::run(&connection, request).await;
-    asked.done();
-    match moved {
-        Ok(moved) => {
-            let size = format!("{} bytes in {} ms", moved.bytes, moved.duration.as_millis());
-            core.activity.end(activity, "ok", &size);
-            Ok(with_note(alias, &remark, format!("{} {size}", if direction == Direction::Upload { "uploaded" } else { "downloaded" })))
-        }
-        Err(failure) => Err(failed(core, activity, Some(&connection), TOOL, failure)),
-    }
+    let request = Transfer { direction, local, remote: transfer::from_home(remote), timeout: TRANSFER_TIMEOUT, cancel: call.cancel.clone() };
+    perform(core, &call, operation, guard, |connection, _| async move {
+        let moved = transfer::run(&connection, request).await?;
+        let size = format!("{} bytes in {} ms", moved.bytes, moved.duration.as_millis());
+        Ok((format!("{} {size}", if direction == Direction::Upload { "uploaded" } else { "downloaded" }), Some(("ok", size))))
+    })
+    .await
 }

@@ -4,17 +4,24 @@ import { Dialog as Base } from "nsh/base";
 import { Button } from "./Button";
 
 export function Dialog(props: {
-  open: boolean;
   onClose: () => void;
   title: string;
   description?: string;
-  /** Cancel, then the primary action. */
-  footer: JSX.Element;
+  /** What it is for, beside the way out. */
+  action: string;
+  onAction: () => void;
+  busy?: boolean;
+  disabled?: boolean;
+  destructive?: boolean;
+  /** The way out; null when only the action is left. */
+  cancel?: string | null;
+  /** Under the content: what went wrong, when no field shows it. */
+  error?: string | null;
   children?: JSX.Element;
 }) {
   return (
     <Base
-      open={props.open}
+      open
       onOpenChange={({ open }) => !open && props.onClose()}
       closeOnBackdropPress={false}
       animation="fade"
@@ -33,8 +40,18 @@ export function Dialog(props: {
       </View>
       <Scroll class="min-h-0 shrink" contentClass="gap-4 px-5 pt-1 pb-5" fadingEdgeLength={24}>
         {props.children}
+        <If when={props.error}>
+          <Text class="text-sm text-destructive">{props.error}</Text>
+        </If>
       </Scroll>
-      <View class="flex-row justify-end gap-2 border-t border-border px-5 py-3">{props.footer}</View>
+      <View class="flex-row justify-end gap-2 border-t border-border px-5 py-3">
+        <If when={props.cancel !== null}>
+          <Button onPress={props.onClose}>{props.cancel ?? "取消"}</Button>
+        </If>
+        <Button variant={props.destructive ? "destructive" : "primary"} onPress={props.onAction} loading={props.busy} disabled={props.disabled}>
+          {props.action}
+        </Button>
+      </View>
     </Base>
   );
 }
@@ -69,18 +86,12 @@ export function Confirmer() {
     <If when={asked()}>
       {(question) => (
         <Dialog
-          open
           onClose={() => question().answer(false)}
           title={question().title}
           description={question().description}
-          footer={
-            <>
-              <Button onPress={() => question().answer(false)}>取消</Button>
-              <Button variant="destructive" onPress={() => question().answer(true)}>
-                {question().action}
-              </Button>
-            </>
-          }
+          action={question().action}
+          onAction={() => question().answer(true)}
+          destructive
         >
           <If when={question().code}>
             <Text class="font-mono text-xs text-foreground select-text">{question().code}</Text>

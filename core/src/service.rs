@@ -12,7 +12,7 @@ use crate::keys::{self, KeyError, NewKind};
 use crate::mcp::{Mcp, hash_token};
 use crate::pool::lock;
 use crate::sshconfig::{self, Found, Home};
-use crate::vault::{ApprovalMode, AuthKind, Contents, Host, Key, Opener, Site, VaultError, backup_has_keys, new_backup_keys, new_token, write_atomic};
+use crate::vault::{ApprovalMode, AuthKind, Contents, Host, Key, Opener, Site, VaultError, backup_has_keys, new_backup_keys, new_token, write_atomic, write_json};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -145,11 +145,6 @@ struct HostForm {
     password: Option<Zeroizing<String>>,
 }
 
-#[derive(Deserialize)]
-struct PasswordForm {
-    password: Zeroizing<String>,
-}
-
 /// The master password, or the PIN: enough for all but a backup and another
 /// master password.
 #[derive(Default, Deserialize)]
@@ -158,18 +153,32 @@ struct Proof {
     pin: Option<Zeroizing<String>>,
 }
 
-#[derive(Deserialize)]
-struct Id {
-    id: String,
-}
-
 fn parse<T: DeserializeOwned>(params: Value) -> Result<T> {
     serde_json::from_value(params).map_err(|_| wrong("invalid", "请求格式不正确"))
+}
+
+/// The parameters of a request by name, for a form only one request has.
+macro_rules! form {
+    ($params:expr, $($(#[$rule:meta])* $name:ident: $kind:ty),+) => {{
+        #[derive(Deserialize)]
+        struct Form {
+            $($(#[$rule])* $name: $kind),+
+        }
+        parse::<Form>($params)?
+    }};
 }
 
 /// Deriving a key takes a while and must not hold up everything else.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(work).await.expect("the work does not panic")
+}
+
+fn host_in<'a>(contents: &'a mut Contents, id: &str) -> Result<&'a mut Host> {
+    contents.hosts.iter_mut().find(|host| host.id == id).ok_or_else(|| wrong("missing", "这台主机已经不存在"))
+}
+
+fn key_in<'a>(contents: &'a mut Contents, id: &str) -> Result<&'a mut Key> {
+    contents.keys.iter_mut().find(|key| key.id == id).ok_or_else(|| wrong("missing", "这个密钥已经不存在"))
 }
 
 fn alias_of<'a>(contents: &'a Contents, id: &str) -> &'a str {
@@ -216,20 +225,21 @@ fn check_host(contents: &Contents, id: &str, form: &HostForm) -> Result<()> {
     Ok(())
 }
 
-fn read_backup(path: &Path) -> Result<Vec<u8>> {
-    let unreadable = || wrong("backup_file", "无法读取这个文件");
-    if std::fs::metadata(path).map_err(|_| unreadable())?.len() > BACKUP_MAX {
-        return Err(VaultError::NotBackup.into());
+/// A file of at most `max` bytes; a longer one is something else than was asked for.
+fn read_file<T>(path: &Path, max: u64, code: &str, other: impl Into<UiError>, read: fn(&Path) -> std::io::Result<T>) -> Result<T> {
+    let unreadable = |_| wrong(code, "无法读取这个文件");
+    if std::fs::metadata(path).map_err(unreadable)?.len() > max {
+        return Err(other.into());
     }
-    std::fs::read(path).map_err(|_| unreadable())
+    read(path).map_err(unreadable)
+}
+
+fn read_backup(path: &Path) -> Result<Vec<u8>> {
+    read_file(path, BACKUP_MAX, "backup_file", VaultError::NotBackup, |path| std::fs::read(path))
 }
 
 fn read_key_file(path: &Path) -> Result<Zeroizing<String>> {
-    let unreadable = || wrong("key_file", "无法读取这个文件");
-    if std::fs::metadata(path).map_err(|_| unreadable())?.len() > KEY_FILE_MAX {
-        return Err(KeyError::Unreadable.into());
-    }
-    std::fs::read_to_string(path).map(Zeroizing::new).map_err(|_| unreadable())
+    read_file(path, KEY_FILE_MAX, "key_file", KeyError::Unreadable, |path| std::fs::read_to_string(path).map(Zeroizing::new))
 }
 
 /// One line of the import list: a host, or a key with every place that names it.
@@ -267,15 +277,18 @@ fn joined<'a>(names: impl Iterator<Item = &'a String>) -> String {
     once.join("、")
 }
 
+/// Add a site unless one of that name is there already.
+fn add_site(sites: &mut Vec<Site>, site: Site) {
+    if !sites.iter().any(|known| known.alias.eq_ignore_ascii_case(&site.alias)) {
+        sites.push(site);
+    }
+}
+
 /// Add a key unless the same one is there already; returns its id.
 fn add_key(contents: &mut Contents, key: Key) -> String {
     if let Some(same) = contents.keys.iter_mut().find(|other| other.fingerprint == key.fingerprint) {
         same.file = same.file.take().or(key.file);
-        for site in key.sites {
-            if !same.sites.iter().any(|known| known.alias.eq_ignore_ascii_case(&site.alias)) {
-                same.sites.push(site);
-            }
-        }
+        key.sites.into_iter().for_each(|site| add_site(&mut same.sites, site));
         return same.id.clone();
     }
     let id = key.id.clone();
@@ -307,9 +320,7 @@ fn read_sites(text: &str, known: &[Site]) -> Result<Vec<Site>> {
         if !plain(&site.alias) || !plain(&site.host) {
             return Err(wrong("sites", "只填网站的域名，例如 github.com"));
         }
-        if !sites.iter().any(|other| other.alias.eq_ignore_ascii_case(&site.alias)) {
-            sites.push(site);
-        }
+        add_site(&mut sites, site);
     }
     Ok(sites)
 }
@@ -334,8 +345,7 @@ impl Service {
         let mut local = lock(&self.local);
         let mut next = local.clone();
         edit(&mut next);
-        let bytes = serde_json::to_vec_pretty(&next).expect("plain data serializes");
-        write_atomic(&self.core.dir.join("settings.json"), &bytes).map_err(|_| wrong("write_failed", "无法写入设置文件"))?;
+        write_json(&self.core.dir.join("settings.json"), &next).map_err(|_| wrong("write_failed", "无法写入设置文件"))?;
         *local = next;
         Ok(())
     }
@@ -444,7 +454,7 @@ impl Service {
         let core = self.core.clone();
         match method {
             "vault.create" => {
-                let form: PasswordForm = parse(params)?;
+                let form = form!(params, password: Zeroizing<String>);
                 blocking(move || core.vault.create(&form.password, Contents { token: new_token(), ..Contents::default() })).await?;
                 self.check_token()?;
             }
@@ -463,23 +473,12 @@ impl Service {
             }
             "vault.lock" => core.lock(),
             "vault.changePassword" => {
-                #[derive(Deserialize)]
-                struct Form {
-                    current: Zeroizing<String>,
-                    next: Zeroizing<String>,
-                }
-                let form: Form = parse(params)?;
+                let form = form!(params, current: Zeroizing<String>, next: Zeroizing<String>);
                 blocking(move || core.vault.change_password(&form.current, &form.next)).await?;
             }
             "vault.setPin" => {
-                #[derive(Deserialize)]
-                struct Form {
-                    password: Option<Zeroizing<String>>,
-                    /// The PIN there is, in place of the password.
-                    current: Option<Zeroizing<String>>,
-                    pin: Zeroizing<String>,
-                }
-                let form: Form = parse(params)?;
+                // `current` is the PIN there is, in place of the password.
+                let form = form!(params, password: Option<Zeroizing<String>>, current: Option<Zeroizing<String>>, pin: Zeroizing<String>);
                 let given = form.pin.clone();
                 blocking(move || match (&form.current, &form.password) {
                     (Some(current), _) => core.vault.change_pin(current, &form.pin),
@@ -492,7 +491,7 @@ impl Service {
             "vault.clearPin" => core.vault.clear_pin()?,
             "host.save" => return self.save_host(parse(params)?),
             "host.delete" => {
-                let Id { id } = parse(params)?;
+                let id = form!(params, id: String).id;
                 core.vault.update(|contents| {
                     if let Some(user) = contents.hosts.iter().find(|host| host.jump_id.as_ref() == Some(&id)) {
                         return Err(wrong("in_use", format!("主机 {} 还在用它作跳板机", user.alias)));
@@ -504,60 +503,36 @@ impl Service {
                 core.pool.close(&id);
             }
             "host.test" => {
-                let Id { id } = parse(params)?;
+                let id = form!(params, id: String).id;
                 let target = core.vault.read(|contents| contents.hosts.iter().find(|host| host.id == id).map(|host| core.target(contents, host)))?;
                 let target = target.ok_or_else(|| wrong("missing", "这台主机已经不存在"))?;
                 core.changed.notify_one();
                 let took = core.pool.connection(target).connect().await.map_err(|failure| wrong(failure.code.as_str(), explain(failure.code)))?;
                 return Ok(json!({ "ms": took.as_millis() as u64 }));
             }
-            "host.disconnect" => core.pool.close(&parse::<Id>(params)?.id),
+            "host.disconnect" => core.pool.close(&form!(params, id: String).id),
             "host.hide" => {
-                #[derive(Deserialize)]
-                struct Form {
-                    id: String,
-                    hidden: bool,
-                }
-                let Form { id, hidden } = parse(params)?;
-                core.vault.update(|contents| {
-                    let host = contents.hosts.iter_mut().find(|host| host.id == id).ok_or_else(|| wrong("missing", "这台主机已经不存在"))?;
-                    host.hidden = hidden;
-                    Ok::<(), UiError>(())
-                })?;
+                let form = form!(params, id: String, hidden: bool);
+                core.vault.update(|contents| host_in(contents, &form.id).map(|host| host.hidden = form.hidden))?;
                 // Shown again later, it is asked about again.
-                core.approvals.revoke(&id);
+                core.approvals.revoke(&form.id);
             }
             "host.trust" => {
-                #[derive(Deserialize)]
-                struct Form {
-                    id: String,
-                    /// The one the user saw.
-                    fingerprint: String,
-                }
-                let form: Form = parse(params)?;
+                // The fingerprint is the one the user saw.
+                let form = form!(params, id: String, fingerprint: String);
                 let offered = core.pool.status(&form.id).and_then(|status| status.offered);
                 let offered = offered.filter(|offered| fingerprint_of(&offered.offered).as_ref() == Some(&form.fingerprint));
                 let offered = offered.ok_or_else(|| wrong("changed", "指纹又变了，请重新测试连接"))?;
-                core.vault.update(|contents| {
-                    if let Some(host) = contents.hosts.iter_mut().find(|host| host.id == offered.host_id) {
+                core.vault.edit(|contents| {
+                    if let Ok(host) = host_in(contents, &offered.host_id) {
                         host.host_key = Some(offered.offered.clone());
                     }
-                    Ok::<(), VaultError>(())
                 })?;
                 core.pool.close(&form.id);
                 core.pool.close(&offered.host_id);
             }
             "key.import" => {
-                #[derive(Deserialize)]
-                struct Form {
-                    name: String,
-                    text: Option<Zeroizing<String>>,
-                    path: Option<PathBuf>,
-                    passphrase: Option<Zeroizing<String>>,
-                    #[serde(default)]
-                    sites: String,
-                }
-                let form: Form = parse(params)?;
+                let form = form!(params, name: String, text: Option<Zeroizing<String>>, path: Option<PathBuf>, passphrase: Option<Zeroizing<String>>, #[serde(default)] sites: String);
                 let sites = read_sites(&form.sites, &[])?;
                 let file = form.path.as_deref().filter(|_| form.text.as_ref().is_none_or(|text| text.trim().is_empty())).map(file_name);
                 let key = blocking(move || {
@@ -580,13 +555,7 @@ impl Service {
                 return Ok(json!({ "id": id }));
             }
             "key.generate" => {
-                #[derive(Deserialize)]
-                struct Form {
-                    name: String,
-                    #[serde(default)]
-                    kind: NewKind,
-                }
-                let form: Form = parse(params)?;
+                let form = form!(params, name: String, #[serde(default)] kind: NewKind);
                 let key = blocking(move || {
                     let name = form.name.trim();
                     keys::generate(if name.is_empty() { "ssh-helper" } else { name }, form.kind)
@@ -596,24 +565,15 @@ impl Service {
                 return Ok(json!({ "id": id }));
             }
             "key.rename" => {
-                #[derive(Deserialize)]
-                struct Form {
-                    id: String,
-                    name: String,
-                }
-                let Form { id, name } = parse(params)?;
-                let name = name.trim();
+                let form = form!(params, id: String, name: String);
+                let name = form.name.trim();
                 if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
                     return Err(wrong("name", "名称不能为空，最多 64 个字"));
                 }
-                core.vault.update(|contents| {
-                    let key = contents.keys.iter_mut().find(|key| key.id == id).ok_or_else(|| wrong("missing", "这个密钥已经不存在"))?;
-                    key.name = name.into();
-                    Ok::<_, UiError>(())
-                })?;
+                core.vault.update(|contents| key_in(contents, &form.id).map(|key| key.name = name.into()))?;
             }
             "key.delete" => {
-                let Id { id } = parse(params)?;
+                let id = form!(params, id: String).id;
                 core.vault.update(|contents| {
                     if let Some(host) = contents.hosts.iter().find(|host| host.key_id.as_ref() == Some(&id)) {
                         return Err(wrong("in_use", format!("主机 {} 还在使用这个密钥", host.alias)));
@@ -645,13 +605,11 @@ impl Service {
                         Ok(order.sites.to_vec())
                     })?;
                     // Offered again on the next computer.
-                    service.core.vault.update(|contents| {
-                        if let Some(key) = contents.keys.iter_mut().find(|key| key.id == form.id) {
-                            key.file = Some(form.file.clone());
-                            key.sites = sites;
+                    Ok::<_, UiError>(service.core.vault.edit(|contents| {
+                        if let Ok(key) = key_in(contents, &form.id) {
+                            (key.file, key.sites) = (Some(form.file.clone()), sites);
                         }
-                        Ok::<(), UiError>(())
-                    })
+                    })?)
                 })
                 .await?;
             }
@@ -660,14 +618,7 @@ impl Service {
                 return Ok(json!({ "first": *first, "second": *second }));
             }
             "backup.save" => {
-                #[derive(Deserialize)]
-                struct Form {
-                    path: PathBuf,
-                    first: Zeroizing<String>,
-                    second: Zeroizing<String>,
-                    password: Zeroizing<String>,
-                }
-                let form: Form = parse(params)?;
+                let form = form!(params, path: PathBuf, first: Zeroizing<String>, second: Zeroizing<String>, password: Zeroizing<String>);
                 blocking(move || {
                     let bytes = core.vault.backup(&form.password, &form.first, &form.second)?;
                     write_atomic(&form.path, &bytes).map_err(|_| wrong("write_failed", "无法写入这个位置"))
@@ -675,25 +626,12 @@ impl Service {
                 .await?;
             }
             "backup.look" => {
-                #[derive(Deserialize)]
-                struct Form {
-                    path: PathBuf,
-                }
-                let form: Form = parse(params)?;
+                let form = form!(params, path: PathBuf);
                 let keys = blocking(move || Ok::<_, UiError>(backup_has_keys(&read_backup(&form.path)?)?)).await?;
                 return Ok(json!({ "keys": keys }));
             }
             "backup.restore" => {
-                #[derive(Deserialize)]
-                struct Form {
-                    path: PathBuf,
-                    #[serde(default)]
-                    first: Zeroizing<String>,
-                    #[serde(default)]
-                    second: Zeroizing<String>,
-                    password: Option<Zeroizing<String>>,
-                }
-                let form: Form = parse(params)?;
+                let form = form!(params, path: PathBuf, #[serde(default)] first: Zeroizing<String>, #[serde(default)] second: Zeroizing<String>, password: Option<Zeroizing<String>>);
                 let kept = blocking(move || {
                     let bytes = read_backup(&form.path)?;
                     let opener = form.password.map_or_else(|| Opener::Keys(form.first, form.second), Opener::Password);
@@ -706,11 +644,7 @@ impl Service {
             }
             "import.scan" => return self.scan().await,
             "import.apply" => {
-                #[derive(Deserialize)]
-                struct Form {
-                    items: Vec<usize>,
-                }
-                let form: Form = parse(params)?;
+                let form = form!(params, items: Vec<usize>);
                 let service = self.clone();
                 return blocking(move || service.import(&form.items)).await;
             }
@@ -727,10 +661,7 @@ impl Service {
             "server.restart" => self.listen().await,
             "token.get" => return Ok(json!({ "token": core.vault.read(|contents| contents.token.to_string())? })),
             "token.reset" => {
-                core.vault.update(|contents| {
-                    contents.token = new_token();
-                    Ok::<(), VaultError>(())
-                })?;
+                core.vault.edit(|contents| contents.token = new_token())?;
                 self.check_token()?;
             }
             _ => return Err(wrong("invalid", "未知的请求")),
@@ -851,9 +782,7 @@ impl Service {
             .filter_map(|line| {
                 let mut sites: Vec<Site> = Vec::new();
                 for found in line.iter().filter(|found| found.site) {
-                    if !sites.iter().any(|known| known.alias.eq_ignore_ascii_case(&found.alias)) {
-                        sites.push(Site { alias: found.alias.clone(), host: found.host.clone(), port: found.port });
-                    }
+                    add_site(&mut sites, Site { alias: found.alias.clone(), host: found.host.clone(), port: found.port });
                 }
                 let names = joined(line.iter().map(|found| &found.alias));
                 let found = line.into_iter().next()?;
@@ -871,7 +800,7 @@ impl Service {
             })
             .collect();
         let (mut added, mut added_keys) = (0, 0);
-        self.core.vault.update(|contents| {
+        self.core.vault.edit(|contents| {
             let mut jumps = Vec::new();
             // Two names chosen together for one machine are both wanted.
             let before = contents.hosts.clone();
@@ -921,14 +850,13 @@ impl Service {
                 let through = sshconfig::through(&contents.hosts, &found, &all).filter(|host| host.id != id).map(|host| host.id.clone());
                 match through {
                     Some(through) => {
-                        if let Some(host) = contents.hosts.iter_mut().find(|host| host.id == id) {
+                        if let Ok(host) = host_in(contents, &id) {
                             host.jump_id = Some(through);
                         }
                     }
                     None => warnings.push(format!("{}：跳板机 {} 没有导入，请手动选择", found.alias, found.jump.unwrap_or_default())),
                 }
             }
-            Ok::<(), UiError>(())
         })?;
         Ok(json!({ "added": added, "keys": added_keys, "warnings": warnings }))
     }
@@ -997,17 +925,11 @@ impl Service {
         if looser || form.grant_minutes.is_some_and(|minutes| minutes > current.grant_minutes) {
             self.verify(form.proof).await?;
         }
-        self.core.vault.update(|contents| {
-            if let Some(mode) = form.approval {
-                contents.settings.approval = mode;
-            }
-            if let Some(minutes) = form.grant_minutes {
-                contents.settings.grant_minutes = minutes;
-            }
-            if let Some(minutes) = form.auto_lock_minutes {
-                contents.settings.auto_lock_minutes = minutes;
-            }
-            Ok::<(), VaultError>(())
+        self.core.vault.edit(|contents| {
+            let settings = &mut contents.settings;
+            settings.approval = form.approval.unwrap_or(settings.approval);
+            settings.grant_minutes = form.grant_minutes.unwrap_or(settings.grant_minutes);
+            settings.auto_lock_minutes = form.auto_lock_minutes.unwrap_or(settings.auto_lock_minutes);
         })?;
         self.core.approvals.clear_grants();
         Ok(json!({}))

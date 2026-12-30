@@ -22,7 +22,6 @@ pub struct Transfer {
     pub direction: Direction,
     pub local: PathBuf,
     pub remote: String,
-    pub create_dirs: bool,
     pub timeout: Duration,
     pub cancel: CancellationToken,
 }
@@ -105,26 +104,34 @@ async fn create_remote_dirs(sftp: &SftpSession, remote: &str) -> Result<()> {
     Ok(())
 }
 
+/// Everything from one to the other, with each side's errors told apart.
+async fn copy(
+    source: &mut (impl AsyncReadExt + Unpin),
+    target: &mut (impl AsyncWriteExt + Unpin),
+    read_failed: impl Fn(std::io::Error) -> Failure,
+    write_failed: impl Fn(std::io::Error) -> Failure,
+) -> Result<u64> {
+    let mut buffer = vec![0; 256 * 1024];
+    let mut bytes = 0;
+    loop {
+        let read = source.read(&mut buffer).await.map_err(&read_failed)?;
+        if read == 0 {
+            return Ok(bytes);
+        }
+        target.write_all(&buffer[..read]).await.map_err(&write_failed)?;
+        bytes += read as u64;
+    }
+}
+
 async fn upload(sftp: &SftpSession, transfer: &Transfer) -> Result<u64> {
     let (local, remote) = (&transfer.local, transfer.remote.as_str());
     let mut source = tokio::fs::File::open(local).await.map_err(|error| local_failure(local, &error))?;
     if source.metadata().await.map_err(|error| local_failure(local, &error))?.is_dir() {
         return Err(Failure::new(Code::LocalPath, format!("localPath {} is a directory; one file per call", local.display())));
     }
-    if transfer.create_dirs {
-        create_remote_dirs(sftp, remote).await?;
-    }
+    create_remote_dirs(sftp, remote).await?;
     let mut target = sftp.create(remote).await.map_err(|error| remote_failure(remote, &error))?;
-    let mut buffer = vec![0; 256 * 1024];
-    let mut bytes = 0;
-    loop {
-        let read = source.read(&mut buffer).await.map_err(|error| local_failure(local, &error))?;
-        if read == 0 {
-            break;
-        }
-        target.write_all(&buffer[..read]).await.map_err(|error| remote_failure(remote, &error.into()))?;
-        bytes += read as u64;
-    }
+    let bytes = copy(&mut source, &mut target, |error| local_failure(local, &error), |error| remote_failure(remote, &error.into())).await?;
     target.close().await.map_err(|error| remote_failure(remote, &error.into()))?;
     Ok(bytes)
 }
@@ -139,23 +146,12 @@ async fn download(sftp: &SftpSession, transfer: &Transfer) -> Result<u64> {
         return Err(Failure::new(Code::LocalPath, format!("localPath {} is a directory; name the file", local.display())));
     }
     let dir = local.parent().unwrap_or(Path::new("."));
-    if transfer.create_dirs {
-        tokio::fs::create_dir_all(dir).await.map_err(|error| local_failure(dir, &error))?;
-    }
+    tokio::fs::create_dir_all(dir).await.map_err(|error| local_failure(dir, &error))?;
     // Written beside the target and moved over it when complete, so a transfer
     // that stops halfway leaves the old file alone.
     let part = tempfile::Builder::new().prefix(".ssh-helper-").suffix(".part").tempfile_in(dir).map_err(|error| local_failure(local, &error))?;
     let mut target = tokio::fs::File::from_std(part.reopen().map_err(|error| local_failure(local, &error))?);
-    let mut buffer = vec![0; 256 * 1024];
-    let mut bytes = 0;
-    loop {
-        let read = source.read(&mut buffer).await.map_err(|error| remote_failure(remote, &error.into()))?;
-        if read == 0 {
-            break;
-        }
-        target.write_all(&buffer[..read]).await.map_err(|error| local_failure(local, &error))?;
-        bytes += read as u64;
-    }
+    let bytes = copy(&mut source, &mut target, |error| remote_failure(remote, &error.into()), |error| local_failure(local, &error)).await?;
     target.flush().await.map_err(|error| local_failure(local, &error))?;
     drop(target);
     // A temporary file is private; an ordinary download is not.

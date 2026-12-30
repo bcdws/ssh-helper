@@ -84,12 +84,10 @@ export function Empty(props: { icon: IconName; title: string; help: string; chil
   );
 }
 
-const BADGE: Record<string, string> = { neutral: "text-muted-foreground", warning: "text-warning" };
-
-export function Badge(props: { children: string; tone?: "neutral" | "warning" }) {
+export function Badge(props: { children: string }) {
   return (
     <View class="rounded-sm border border-border px-1.5 py-px">
-      <Text class={`text-xs ${BADGE[props.tone ?? "neutral"]}`}>{props.children}</Text>
+      <Text class="text-xs text-muted-foreground">{props.children}</Text>
     </View>
   );
 }

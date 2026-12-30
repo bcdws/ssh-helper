@@ -1,10 +1,10 @@
 // The PIN: a few digits instead of the master password. Without a security chip, only until the app is started again.
-import { signal, Text } from "nsh";
-import { call, codeOf, hasChip, pinDigits, pinSet, reason } from "../core/store";
+import { signal } from "nsh";
+import { call, hasChip, pinDigits, pinSet, reason } from "../core/store";
 import { Button, Dialog, Digits, notify, Row, Segments } from "../ui";
 import { action } from "../ui/action";
 import { Labeled } from "../ui/Field";
-import { createProof, ProofField } from "./Proof";
+import { createProof, isRefusal, ProofField } from "./Proof";
 
 const LENGTHS = [
   { value: "4", title: "4 位" },
@@ -25,48 +25,34 @@ function SetPin(props: { onClose: () => void }) {
   const another = pinSet();
   const tried = signal(false);
   const failure = signal<string | null>(null);
-  const busy = signal(false);
   const short = () => (tried() && pin().length < Number(length()) ? `请输入 ${length()} 位数字` : null);
   const differs = signal<string | null>(null);
-  const save = async () => {
+  const save = action(async () => {
     tried.set(true);
     failure.set(null);
     const given = proof.read();
-    if (short() || busy()) return;
+    if (short()) return;
     if (again() !== pin()) {
       // Cells are typed again rather than corrected.
       again.set("");
       return differs.set("两次输入不一致");
     }
     if (!given) return;
-    busy.set(true);
-    try {
-      await call("vault.setPin", { pin: pin(), ...("pin" in given ? { current: given.pin } : given) });
-      props.onClose();
-      notify("ok", another ? "PIN 已更改" : "PIN 已设置");
-    } catch (error) {
-      if (["bad_password", "bad_pin", "pin_off"].includes(codeOf(error))) proof.refuse(error);
-      else failure.set(reason(error));
-    } finally {
-      busy.set(false);
-    }
-  };
+    await call("vault.setPin", { pin: pin(), ...("pin" in given ? { current: given.pin } : given) });
+    props.onClose();
+    notify("ok", another ? "PIN 已更改" : "PIN 已设置");
+  }, (error) => (isRefusal(error) ? proof.refuse(error) : failure.set(reason(error))));
   return (
     <Dialog
-      open
       onClose={props.onClose}
       title={another ? "更改 PIN" : "设置 PIN"}
       description={`代替主密码解锁、批准操作和确认更改。${exceptions()}`}
-      footer={
-        <>
-          <Button onPress={props.onClose}>取消</Button>
-          <Button variant="primary" onPress={save} loading={busy()}>
-            {another ? "更改" : "启用"}
-          </Button>
-        </>
-      }
+      action={another ? "更改" : "启用"}
+      onAction={save.start}
+      busy={save.busy()}
+      error={failure()}
     >
-      {another ? <ProofField proof={proof} pinLabel="当前 PIN" autoFocus onSubmit={save} /> : null}
+      {another ? <ProofField proof={proof} pinLabel="当前 PIN" autoFocus onSubmit={save.start} /> : null}
       <Labeled label="长度">
         <Segments
           label="长度"
@@ -83,10 +69,7 @@ function SetPin(props: { onClose: () => void }) {
       </Labeled>
       <Digits label={another ? "新 PIN" : "PIN"} length={Number(length())} value={pin()} onChange={pin.set} error={short()} />
       <Digits label="再输入一次" length={Number(length())} value={again()} onChange={(value) => (again.set(value), differs.set(null))} error={differs()} />
-      {another ? null : <ProofField proof={proof} onSubmit={save} />}
-      <If when={failure()}>
-        <Text class="text-sm text-destructive">{failure()}</Text>
-      </If>
+      {another ? null : <ProofField proof={proof} onSubmit={save.start} />}
     </Dialog>
   );
 }

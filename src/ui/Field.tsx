@@ -1,4 +1,4 @@
-import type { InputRef, JSX, ViewRef } from "nsh";
+import type { JSX, ViewRef } from "nsh";
 import { createMotion, effect, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { IconButton } from "./Button";
@@ -46,7 +46,6 @@ export function Field(props: {
   /** Moves sideways once each time this changes: a refused password. */
   refused?: number;
   onSubmit?: () => void;
-  ref?: (input: InputRef) => void;
   /** Layout only. */
   class?: string;
 }) {
@@ -59,7 +58,6 @@ export function Field(props: {
   const input = () => (
     <View style={shake.style}>
       <Input
-        ref={props.ref}
         value={props.value}
         onChange={({ value }) => props.onChange(value)}
         onSubmit={() => props.onSubmit?.()}

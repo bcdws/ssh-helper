@@ -102,20 +102,11 @@ export interface CoreState {
   activity: Activity[];
 }
 
-export interface HostForm {
+export type HostForm = Omit<Host, "id" | "hostKey" | "hasPassword" | "state" | "running" | "error" | "offered"> & {
   id?: string;
-  alias: string;
-  host: string;
-  port: number;
-  user: string;
-  auth: AuthKind;
-  keyId: string | null;
-  jumpId: string | null;
-  remark: string;
-  hidden: boolean;
   /** Left out: the saved one stays. */
   password?: string;
-}
+};
 
 export interface Found {
   index: number;

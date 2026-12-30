@@ -253,7 +253,6 @@ async fn moves_files_both_ways() {
         direction,
         local: local.to_path_buf(),
         remote: remote.display().to_string(),
-        create_dirs: true,
         timeout: Duration::from_secs(30),
         cancel: CancellationToken::new(),
     };

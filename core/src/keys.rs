@@ -80,7 +80,7 @@ fn record(name: &str, private_key: Zeroizing<String>, passphrase: Option<&str>, 
         kind: key.algorithm().as_str().to_string(),
         fingerprint: fingerprint(key.public_key()),
         public_key: public.to_openssh().unwrap_or_default(),
-        created_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_secs()),
+        created_at: crate::activity::now() / 1000,
         file: None,
         sites: Vec::new(),
     }

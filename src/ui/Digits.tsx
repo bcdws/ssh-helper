@@ -11,7 +11,6 @@ export function Digits(props: {
   onChange: (value: string) => void;
   /** The last digit was typed. */
   onComplete?: (value: string) => void;
-  help?: string;
   error?: string | null;
   autoFocus?: boolean;
   /** Moves sideways once each time this changes: a refused PIN. */
@@ -23,7 +22,7 @@ export function Digits(props: {
     if (props.refused) shake.play("shake", { duration: 320 });
   });
   return (
-    <Labeled label={props.label} help={props.help} error={props.error} line={line.set}>
+    <Labeled label={props.label} error={props.error} line={line.set}>
       <View style={shake.style} class="self-start">
         <OtpInput
           ref={(input) => {

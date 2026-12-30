@@ -17,7 +17,6 @@ export function Restore(props: { onClose: () => void }) {
   const password = signal("");
   const failure = signal<{ code: string; message: string } | null>(null);
   const refused = signal(0);
-  const busy = signal(false);
   // Closing follows the state: the page under it changes with the vault.
   const replaces = vault() !== "missing";
   const fail = (error: unknown) => failure.set({ code: codeOf(error), message: reason(error) });
@@ -40,41 +39,30 @@ export function Restore(props: { onClose: () => void }) {
     second.set(parts[1]);
     failure.set(null);
   });
-  const restore = async () => {
-    if (busy()) return;
+  const restore = action(async () => {
     const from = path();
     if (!from) return failure.set({ code: "", message: "请选择备份文件" });
     if (old() ? !password() : !first().trim() || !second().trim()) {
       return failure.set(old() ? { code: "bad_password", message: "请输入主密码" } : { code: "bad_backup_keys", message: "请填写两段密钥" });
     }
-    busy.set(true);
-    try {
-      const opener = old() ? { password: password() } : { first: first(), second: second() };
-      const { kept } = await call("backup.restore", { path: from, ...opener });
-      props.onClose();
-      notify("ok", kept ? `已恢复。原来的内容另存为 ${kept}` : "已恢复");
-    } catch (error) {
-      if (["bad_password", "bad_backup_keys"].includes(codeOf(error))) refused.update((times) => times + 1);
-      fail(error);
-    } finally {
-      busy.set(false);
-    }
-  };
+    const opener = old() ? { password: password() } : { first: first(), second: second() };
+    const { kept } = await call("backup.restore", { path: from, ...opener });
+    props.onClose();
+    notify("ok", kept ? `已恢复。原来的内容另存为 ${kept}` : "已恢复");
+  }, (error) => {
+    if (["bad_password", "bad_backup_keys"].includes(codeOf(error))) refused.update((times) => times + 1);
+    fail(error);
+  });
   const said = (code: string) => (failure()?.code === code ? failure()!.message : null);
   return (
     <Dialog
-      open
       onClose={props.onClose}
       title="从备份恢复"
       description="恢复主机、密钥和安全设置。主密码和 PIN 也变成备份里的，以后用它们解锁。"
-      footer={
-        <>
-          <Button onPress={props.onClose}>取消</Button>
-          <Button variant="primary" onPress={restore} loading={busy()}>
-            恢复
-          </Button>
-        </>
-      }
+      action="恢复"
+      onAction={restore.start}
+      busy={restore.busy()}
+      error={said("bad_password") || said("bad_backup_keys") ? null : failure()?.message}
     >
       <If when={replaces}>
         <Notice tone="warning">
@@ -87,7 +75,7 @@ export function Restore(props: { onClose: () => void }) {
       </View>
       <If when={old()} else={
         <>
-          <Field label="第一段密钥" mono value={first()} onChange={first.set} onSubmit={restore} />
+          <Field label="第一段密钥" mono value={first()} onChange={first.set} onSubmit={restore.start} />
           <Field
             label="第二段密钥"
             mono
@@ -95,7 +83,7 @@ export function Restore(props: { onClose: () => void }) {
             onChange={second.set}
             error={said("bad_backup_keys")}
             refused={refused()}
-            onSubmit={restore}
+            onSubmit={restore.start}
           />
           <Button size="sm" class="self-start" onPress={paste.start}>
             粘贴两段
@@ -110,11 +98,8 @@ export function Restore(props: { onClose: () => void }) {
           onChange={password.set}
           error={said("bad_password")}
           refused={refused()}
-          onSubmit={restore}
+          onSubmit={restore.start}
         />
-      </If>
-      <If when={failure() && !said("bad_password") && !said("bad_backup_keys")}>
-        <Text class="text-sm text-destructive">{failure()?.message}</Text>
       </If>
     </Dialog>
   );
@@ -127,21 +112,16 @@ function Export(props: { onClose: () => void }) {
   const saved = signal<string | null>(null);
   const failure = signal<{ code: string; message: string } | null>(null);
   const refused = signal(0);
-  const busy = signal(false);
   const copied = signal(false);
   const fail = (error: unknown) => failure.set({ code: codeOf(error), message: reason(error) });
-  const generate = async () => {
-    try {
-      const made = await call("backup.keys", {});
-      first.set(made.first);
-      second.set(made.second);
-      copied.set(false);
-      failure.set(null);
-    } catch (error) {
-      fail(error);
-    }
-  };
-  generate();
+  const generate = action(async () => {
+    const made = await call("backup.keys", {});
+    first.set(made.first);
+    second.set(made.second);
+    copied.set(false);
+    failure.set(null);
+  }, fail);
+  generate.start();
   const edit = (part: typeof first) => (value: string) => {
     part.set(value);
     copied.set(false);
@@ -150,32 +130,25 @@ function Export(props: { onClose: () => void }) {
     await Clipboard.writeText(both(first(), second()));
     copied.set(true);
   };
-  const save = async () => {
-    if (busy()) return;
+  const save = action(async () => {
     if ([first(), second()].some((part) => [...part.trim()].length < 8) || first().trim() === second().trim()) {
       return failure.set({ code: "weak_backup_keys", message: "每段至少 8 个字符，两段不能相同" });
     }
     if (!password()) return failure.set({ code: "bad_password", message: "请输入主密码" });
-    busy.set(true);
-    try {
-      const day = new Date();
-      const date = [day.getFullYear(), day.getMonth() + 1, day.getDate()].map((part) => String(part).padStart(2, "0")).join("");
-      const path = await files.save({ title: "导出备份", fileName: `SSH-Helper-${date}.backup` });
-      if (!path) return;
-      await call("backup.save", { path, first: first(), second: second(), password: password() });
-      failure.set(null);
-      saved.set(fileName(path));
-    } catch (error) {
-      if (codeOf(error) === "bad_password") refused.update((times) => times + 1);
-      fail(error);
-    } finally {
-      busy.set(false);
-    }
-  };
+    const day = new Date();
+    const date = [day.getFullYear(), day.getMonth() + 1, day.getDate()].map((part) => String(part).padStart(2, "0")).join("");
+    const path = await files.save({ title: "导出备份", fileName: `SSH-Helper-${date}.backup` });
+    if (!path) return;
+    await call("backup.save", { path, first: first(), second: second(), password: password() });
+    failure.set(null);
+    saved.set(fileName(path));
+  }, (error) => {
+    if (codeOf(error) === "bad_password") refused.update((times) => times + 1);
+    fail(error);
+  });
   const said = (code: string) => (failure()?.code === code ? failure()!.message : null);
   return (
     <Dialog
-      open
       onClose={props.onClose}
       title={saved() ? "已导出" : "导出备份"}
       description={
@@ -183,20 +156,11 @@ function Export(props: { onClose: () => void }) {
           ? `${saved()} 只能用下面两段密钥打开。关闭后不再显示。`
           : "恢复时两段密钥都要填，缺一段就打不开。最好分开保存，也不要和备份文件放在一起。"
       }
-      footer={
-        <If when={saved()} else={
-          <>
-            <Button onPress={props.onClose}>取消</Button>
-            <Button variant="primary" onPress={save} loading={busy()}>
-              导出…
-            </Button>
-          </>
-        }>
-          <Button variant="primary" onPress={props.onClose}>
-            完成
-          </Button>
-        </If>
-      }
+      cancel={saved() ? null : "取消"}
+      action={saved() ? "完成" : "导出…"}
+      onAction={() => (saved() ? props.onClose() : save.start())}
+      busy={save.busy()}
+      error={said("bad_password") || said("weak_backup_keys") ? null : failure()?.message}
     >
       <Field label="第一段密钥" mono readOnly={!!saved()} value={first()} onChange={edit(first)} />
       <Field label="第二段密钥" mono readOnly={!!saved()} value={second()} onChange={edit(second)} error={said("weak_backup_keys")} />
@@ -205,7 +169,7 @@ function Export(props: { onClose: () => void }) {
           {copied() ? "已复制两段" : "复制两段"}
         </Button>
         <If when={!saved()}>
-          <Button size="sm" variant="ghost" onPress={generate}>
+          <Button size="sm" variant="ghost" onPress={generate.start}>
             重新生成
           </Button>
         </If>
@@ -219,11 +183,8 @@ function Export(props: { onClose: () => void }) {
           onChange={password.set}
           error={said("bad_password")}
           refused={refused()}
-          onSubmit={save}
+          onSubmit={save.start}
         />
-      </If>
-      <If when={failure() && !said("bad_password") && !said("weak_backup_keys")}>
-        <Text class="text-sm text-destructive">{failure()?.message}</Text>
       </If>
     </Dialog>
   );
