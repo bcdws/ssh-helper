@@ -219,6 +219,27 @@ test("shows the token only as dots, and copies it", async () => {
   expect(app.clipboard()).toContain("http://127.0.0.1:7319/mcp");
 });
 
+test("gives each client the configuration it reads", async () => {
+  const app = await launch();
+  await app.press("role:tab[客户端]");
+  const copy = async (tab: string) => {
+    await app.press(`role:tab[${tab}]`);
+    await app.press("role:button[复制配置]");
+    await app.waitUntil(() => app.clipboard()?.startsWith("{") ?? false);
+    const { ssh } = JSON.parse(app.clipboard()!).mcpServers;
+    await app.waitFor("role:button[已复制]", { state: "gone" });
+    return ssh;
+  };
+  const url = "http://127.0.0.1:7319/mcp";
+  const headers = { Authorization: "Bearer test-token" };
+  expect(await copy("Antigravity")).toEqual({ serverUrl: url, headers, timeoutSeconds: -1 });
+  expect(app.shows("role:button[复制请求头]")).toBe(false);
+  await app.press("role:tab[其他（HTTP）]");
+  await app.press("role:button[复制请求头]");
+  await app.waitUntil(() => app.clipboard() === "Authorization: Bearer test-token");
+  expect(await copy("其他（HTTP）")).toEqual({ type: "http", url, headers });
+});
+
 test("lists the AI's tools, and whether they ask", async () => {
   const app = await launch();
   await app.press("role:tab[客户端]");

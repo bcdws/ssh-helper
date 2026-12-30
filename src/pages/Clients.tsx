@@ -4,17 +4,21 @@ import type { ApprovalMode } from "../core/types";
 import { Button, Card, Code, confirm, CopyButton, Dot, Notice, notify, Page, Row, Section, Segments } from "../ui";
 import { action } from "../ui/action";
 
-type Kind = "claude" | "codex" | "json";
+type Kind = "claude" | "codex" | "cursor" | "antigravity" | "http";
 
 const KINDS: { value: Kind; title: string }[] = [
   { value: "claude", title: "Claude Code" },
   { value: "codex", title: "Codex" },
-  { value: "json", title: "Cursor 等" },
+  { value: "cursor", title: "Cursor" },
+  { value: "antigravity", title: "Antigravity" },
+  { value: "http", title: "其他（HTTP）" },
 ];
 const WHERE: Record<Kind, string> = {
   claude: "在终端里运行",
   codex: "加到 ~/.codex/config.toml",
-  json: "加到客户端的 MCP 配置，例如 ~/.cursor/mcp.json",
+  cursor: "加到 ~/.cursor/mcp.json",
+  antigravity: "加到 ~/.gemini/config/mcp_config.json，App、IDE 和 CLI 共用",
+  http: "粘贴到能填 JSON 的客户端，例如 Magpie 的「新的 MCP 服务器」",
 };
 
 const ASKS: Record<ApprovalMode, string> = {
@@ -23,14 +27,21 @@ const ASKS: Record<ApprovalMode, string> = {
   off: "现在都不询问，只有护栏会拦",
 };
 
+const header = (token: string) => `Authorization: Bearer ${token}`;
+const servers = (ssh: object) => JSON.stringify({ mcpServers: { ssh } }, null, 2);
+
 function config(kind: Kind, url: string, token: string): string {
   switch (kind) {
     case "claude":
-      return `claude mcp add --scope user --transport http ssh ${url} --header "Authorization: Bearer ${token}"`;
+      return `claude mcp add --scope user --transport http ssh ${url} --header "${header(token)}"`;
     case "codex":
       return `[mcp_servers.ssh]\nurl = "${url}"\nhttp_headers = { Authorization = "Bearer ${token}" }`;
-    case "json":
-      return JSON.stringify({ mcpServers: { ssh: { type: "http", url, headers: { Authorization: `Bearer ${token}` } } } }, null, 2);
+    case "antigravity":
+      // It gives a call up after 3 minutes otherwise, maybe while the user is still asked.
+      return servers({ serverUrl: url, headers: { Authorization: `Bearer ${token}` }, timeoutSeconds: -1 });
+    case "cursor":
+    case "http":
+      return servers({ type: "http", url, headers: { Authorization: `Bearer ${token}` } });
   }
 }
 
@@ -88,6 +99,12 @@ export function Clients() {
           <Code copy={async () => config(kind(), url(), await token())} label="复制配置">
             {config(kind(), url(), "••••••••")}
           </Code>
+          <If when={kind() === "http"}>
+            <Text class="text-sm text-muted-foreground">用表单添加时，类型选 HTTP，填上面的地址和这个请求头</Text>
+            <Code copy={async () => header(await token())} label="复制请求头">
+              {header("••••••••")}
+            </Code>
+          </If>
         </View>
       </Section>
       <Section title="AI 能用的工具" help={ASKS[settings()?.approval ?? "ask"]}>

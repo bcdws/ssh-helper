@@ -2,7 +2,7 @@
 
 ## 进度
 
-核心、界面、打包都已完成。核心 64 个测试（`core/`，在 WSL 里跑），界面 33 个测试（`src/App.test.tsx`、`src/Security.test.tsx`），全部通过。
+核心、界面、打包都已完成。核心 64 个测试（`core/`，在 WSL 里跑），界面 34 个测试（`src/App.test.tsx`、`src/Security.test.tsx`），全部通过。
 
 - [x] `policy.rs` 护栏：与原实现在约 19.7 万条生成的命令上结论完全一致；仓库里留了 3218 条样本
 - [x] `redact.rs` 输出脱敏：与原实现在 4000 段文本上一致
@@ -107,7 +107,7 @@
 - 校验 `Authorization: Bearer`、对端是本机、`Host` 和 `Origin` 是本机。
 - Streamable HTTP：POST（`tools/call` 用 SSE 回应，15 秒保活，10 秒进度）、DELETE 结束会话、GET 返回 405。请求体上限 8 MB，会话上限 200。
 - 协议版本：2025-11-25、2025-06-18、2025-03-26、2024-11-05。
-- 每次调用的时间上限：设置优先；默认 Codex、Cursor、Claude 网页端 50 秒，magpie 45 秒，其他不限。到上限返回 `detached: true`，不终止命令。
+- 每次调用的时间上限：设置优先；默认 Codex、Cursor、Claude 网页端 50 秒，magpie 45 秒，其他不限。Antigravity 自己默认 180 秒就放弃，所以给它的配置带 `timeoutSeconds: -1`。到上限返回 `detached: true`，不终止命令。
 - shell 会话按 MCP 会话隔离。
 - 不认识的参数直接拒绝，什么都不执行（`ssh_hosts` 除外，有的客户端会给没有参数的工具塞一个）：忽略 `cwd` 之类的参数，命令就会在别的目录里执行。`background` 和 `session` 同时出现也拒绝。
 - `ssh_transfer` 的远程路径开头的 `~/` 按登录用户的主目录处理，SFTP 本身不认识 `~`。

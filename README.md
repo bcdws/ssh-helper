@@ -1,6 +1,6 @@
 # SSH Helper
 
-让 AI 客户端（Claude Code、Codex、Cursor 等）使用你的 SSH 主机，但私钥和密码不交给它，每次操作先问你。
+让 AI 客户端（Claude Code、Codex、Cursor、Antigravity 等）使用你的 SSH 主机，但私钥和密码不交给它，每次操作先问你。
 
 Windows 桌面应用，常驻托盘。界面用 [NSH](https://nsh.dev)，后台核心是 Rust 写的 `ssh-core.exe`。
 
@@ -27,7 +27,7 @@ Windows 桌面应用，常驻托盘。界面用 [NSH](https://nsh.dev)，后台�
 1. 运行 `SSH Helper-setup.exe` 安装（只装给当前用户，不需要管理员权限），或解压 `SSH Helper.zip` 直接运行。安装包没有代码签名，Windows 可能提示“未知发布者”。
 2. 打开后设置主密码（至少 8 个字符）。**忘了主密码就无法找回里面的内容。**
 3. 在「密钥」里导入或生成私钥，在「主机」里添加或导入主机，点「测试」。
-4. 在「客户端」里复制配置，加到你的 AI 客户端。例如 Claude Code：
+4. 在「客户端」里复制配置，加到你的 AI 客户端。列表里没有的，用「其他（HTTP）」里的 JSON，或照着填地址和请求头。例如 Claude Code：
    ```
    claude mcp add --scope user --transport http ssh http://127.0.0.1:7319/mcp --header "Authorization: Bearer <令牌>"
    ```
