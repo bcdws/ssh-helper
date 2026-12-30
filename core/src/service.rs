@@ -391,6 +391,7 @@ impl Service {
             },
             "approvals": self.core.approvals.list(),
             "pinDigits": vault.pin_digits(),
+            "chip": vault.has_chip(),
             "hosts": [],
             "keys": [],
             "pinSet": false,
@@ -448,12 +449,14 @@ impl Service {
             }
             "vault.unlock" => {
                 let form: Proof = parse(params)?;
+                let given = form.pin.clone();
                 blocking(move || match (&form.password, &form.pin) {
                     (_, Some(pin)) => core.vault.unlock_pin(pin),
                     (Some(password), None) => core.vault.unlock(password),
                     (None, None) => Err(VaultError::BadPassword),
                 })
                 .await?;
+                self.keep_pin(given);
                 self.check_token()?;
                 self.core.approvals.unlocked();
             }
@@ -476,12 +479,14 @@ impl Service {
                     pin: Zeroizing<String>,
                 }
                 let form: Form = parse(params)?;
+                let given = form.pin.clone();
                 blocking(move || match (&form.current, &form.password) {
                     (Some(current), _) => core.vault.change_pin(current, &form.pin),
                     (None, Some(password)) => core.vault.set_pin(password, &form.pin),
                     (None, None) => Err(VaultError::BadPassword),
                 })
                 .await?;
+                self.keep_pin(Some(given));
             }
             "vault.clearPin" => core.vault.clear_pin()?,
             "host.save" => return self.save_host(parse(params)?),
@@ -947,10 +952,21 @@ impl Service {
         if self.core.approvals.answer(form.id, form.approve, grant) { Ok(json!({})) } else { Err(wrong("gone", "这个请求已经取消")) }
     }
 
+    /// For the next time the app starts. The user does not wait for the chip.
+    fn keep_pin(&self, pin: Option<Zeroizing<String>>) {
+        if let Some(pin) = pin.filter(|_| self.core.vault.has_chip()) {
+            let core = self.core.clone();
+            tokio::task::spawn_blocking(move || core.vault.keep_pin(&pin));
+        }
+    }
+
     async fn verify(&self, proof: Proof) -> Result<()> {
         let core = self.core.clone();
         if let Some(pin) = proof.pin {
-            return Ok(blocking(move || core.vault.verify_pin(&pin)).await?);
+            let given = pin.clone();
+            blocking(move || core.vault.verify_pin(&pin)).await?;
+            self.keep_pin(Some(given));
+            return Ok(());
         }
         let password = proof.password.filter(|password| !password.is_empty()).ok_or_else(|| wrong("need_password", "请输入主密码"))?;
         Ok(blocking(move || core.vault.verify(&password)).await?)

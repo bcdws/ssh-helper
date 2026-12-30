@@ -26,6 +26,7 @@ export const approvals = () => state()?.approvals ?? [];
 export const activity = () => state()?.activity ?? [];
 export const settings = () => state()?.settings ?? null;
 export const pinDigits = () => state()?.pinDigits ?? null;
+export const hasChip = () => state()?.chip ?? false;
 export const pinSet = () => state()?.pinSet ?? false;
 export const server = () => state()?.server ?? null;
 /** Requests someone waits for. */

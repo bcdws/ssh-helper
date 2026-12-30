@@ -58,7 +58,7 @@ impl HostKeys for Pins {
 impl Core {
     pub fn new(dir: PathBuf, known_hosts: Option<PathBuf>) -> Arc<Self> {
         let changed: Arc<Notify> = Default::default();
-        let vault = Arc::new(Vault::load(dir.join("vault.json")));
+        let vault = Arc::new(Vault::load(dir.join("vault.json"), crate::chip::system()));
         Arc::new(Core {
             pool: Pool::new(Arc::new(Pins { vault: vault.clone(), changed: changed.clone(), known_hosts })),
             approvals: Approvals::new(changed.clone()),

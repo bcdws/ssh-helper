@@ -30,6 +30,7 @@ export const sample = (): CoreState => ({
   approvals: [],
   pinDigits: null,
   pinSet: false,
+  chip: true,
   hosts: [
     HOST,
     { ...HOST, id: "bastion", alias: "bastion", host: "192.0.2.1", auth: "agent", keyId: null, remark: "", hidden: true, state: "idle", running: 0 },

@@ -1,6 +1,6 @@
-// The PIN: a few digits instead of the master password, until the app is started again.
+// The PIN: a few digits instead of the master password. Without a security chip, only until the app is started again.
 import { signal, Text } from "nsh";
-import { call, codeOf, pinDigits, pinSet, reason } from "../core/store";
+import { call, codeOf, hasChip, pinDigits, pinSet, reason } from "../core/store";
 import { Button, Dialog, Digits, notify, Row, Segments } from "../ui";
 import { action } from "../ui/action";
 import { Labeled } from "../ui/Field";
@@ -10,6 +10,11 @@ const LENGTHS = [
   { value: "4", title: "4 位" },
   { value: "6", title: "6 位" },
 ] as const;
+
+const exceptions = () =>
+  hasChip()
+    ? "重新打开应用后也能用。导出备份和更改主密码仍要主密码。"
+    : "导出备份和更改主密码仍要主密码。这台电脑没有可用的安全芯片（TPM），所以重新打开应用后的第一次也要。";
 
 function SetPin(props: { onClose: () => void }) {
   const length = signal<"4" | "6">("6");
@@ -51,7 +56,7 @@ function SetPin(props: { onClose: () => void }) {
       open
       onClose={props.onClose}
       title={another ? "更改 PIN" : "设置 PIN"}
-      description="代替主密码解锁、批准操作和确认更改。导出备份、更改主密码，以及重新打开应用后的第一次，仍要主密码。"
+      description={`代替主密码解锁、批准操作和确认更改。${exceptions()}`}
       footer={
         <>
           <Button onPress={props.onClose}>取消</Button>
@@ -92,7 +97,7 @@ export function PinRow() {
   const help = () => {
     if (!pinSet()) return "用 4 位或 6 位数字代替主密码";
     if (!pinDigits()) return "连续输错太多次，已停用。锁定后用主密码解锁就会恢复";
-    return "重新打开应用后的第一次、导出备份和更改主密码，仍要主密码。连续输错 5 次会停用";
+    return `${exceptions()}连续输错 5 次会停用`;
   };
   return (
     <>

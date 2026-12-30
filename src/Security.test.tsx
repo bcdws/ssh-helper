@@ -43,6 +43,18 @@ test("sets a PIN, which then unlocks without a button", async () => {
   await app.waitFor("role:tab[主机]");
 });
 
+test("a PIN opens the app after a restart where there is a security chip", async () => {
+  const app = await launch({ vault: "locked", ...WITH_PIN });
+  expect(app.shows("label:主密码")).toBe(false);
+  await app.type("label:PIN，6 位数字", PIN);
+  await app.waitFor("web-1");
+  await app.press("role:tab[设置]");
+  await app.waitFor("text:/重新打开应用后也能用/");
+  const without = await launch({ ...WITH_PIN, chip: false });
+  await without.press("role:tab[设置]");
+  await without.waitFor("text:/没有可用的安全芯片/");
+});
+
 test("a PIN that was wrong too often gives way to the master password", async () => {
   const app = await launch({ vault: "locked", ...WITH_PIN });
   for (const left of [4, 3, 2, 1]) {

@@ -5,6 +5,7 @@ pub mod activity;
 pub mod alias;
 pub mod approvals;
 pub mod capture;
+pub mod chip;
 pub mod core;
 pub mod deadline;
 pub mod errors;

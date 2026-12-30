@@ -5,12 +5,15 @@
 //! bytes. The derivation parameters are part of the authenticated data: a file
 //! edited to weaken them does not open.
 //!
-//! A PIN is a second, short way to the data key, good only while this process
-//! runs: what it opens is stored inside the encrypted contents, so the file
-//! alone never lets anyone try all the PINs. After a few wrong ones only the
-//! master password helps. It stands in for the master password everywhere but
-//! in `backup` and `change_password`: with either, a few digits would be
-//! enough to carry every key away for good.
+//! A PIN is a second, short way to the data key. What it opens is stored inside
+//! the encrypted contents, so the file alone never lets anyone try all the
+//! PINs. To open the vault after a restart as well, `pin.json` next to it holds
+//! the data key sealed with the PIN and a secret that only this computer's
+//! security chip gives out, for the right PIN and a few tries; without a chip
+//! there is no such file, and the first time takes the master password. After a
+//! few wrong ones only the master password helps. The PIN stands in for it
+//! everywhere but in `backup` and `change_password`: with either, a few digits
+//! would be enough to carry every key away for good.
 //!
 //! The approval mode lives in here on purpose. In a plain file, an agent
 //! running on this machine could turn the prompts off by editing it.
@@ -19,18 +22,22 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
     aead::{Aead, KeyInit, Payload},
 };
+use crate::chip::{Chip, ChipError, Secret};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
 pub const MIN_PASSWORD: usize = 8;
 /// Wrong PINs in a row before the master password is needed.
 pub const PIN_TRIES: u8 = 5;
+const PIN_FILE: &str = "pin.json";
 
 /// 64 MiB, 3 passes: a few hundred milliseconds per attempt.
 const KDF: Kdf = Kdf { memory: 64 * 1024, passes: 3, lanes: 1 };
@@ -231,6 +238,22 @@ pub struct Pin {
     key: Sealed,
 }
 
+/// `pin.json`: the same PIN, for the first time after a restart.
+#[derive(Clone, Serialize, Deserialize)]
+struct KeptPin {
+    version: u32,
+    digits: usize,
+    kdf: Kdf,
+    /// Of the PIN in the contents: with another one there, this is out of date.
+    salt: String,
+    /// The secret's name in the chip, and the secret as only the chip can read it.
+    chip: String,
+    secret: String,
+    key: Sealed,
+    /// Tries left. Editing this gains little: the chip counts too.
+    left: u8,
+}
+
 /// A backup has keys of its own, in two parts. Inside is the vault's file as it
 /// is, with its master password and PIN, and the key that opens it.
 #[derive(Serialize, Deserialize)]
@@ -314,6 +337,35 @@ impl Pin {
     fn open(&self, pin: &str) -> Result<Option<DataKey>> {
         let plain = unseal(&derive(pin, &self.salt, self.kdf)?, &self.key, &associated("pin", self.kdf, &self.salt));
         Ok(plain.and_then(|plain| plain[..].try_into().ok()).map(Zeroizing::new))
+    }
+}
+
+impl KeptPin {
+    /// What the chip asks for, and with the chip's secret what opens the data key.
+    fn auth(wrapping: &DataKey) -> Zeroizing<String> {
+        let digest = Sha256::new().chain_update(b"ssh-helper-pin/chip").chain_update(&wrapping[..]).finalize();
+        Zeroizing::new(digest[..16].iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
+    fn joined(wrapping: &DataKey, secret: &Secret) -> DataKey {
+        Zeroizing::new(Sha256::new().chain_update(b"ssh-helper-pin/key").chain_update(&wrapping[..]).chain_update(&secret[..]).finalize().into())
+    }
+
+    /// Slow: the chip makes a key.
+    fn new(chip: &dyn Chip, pin: &Pin, wrapping: &DataKey, data_key: &DataKey) -> Option<Self> {
+        let secret: Secret = Zeroizing::new(random());
+        let (name, kept) = chip.keep(&Self::auth(wrapping), &secret).ok()?;
+        let key = seal(&Self::joined(wrapping, &secret), &data_key[..], &associated("kept-pin", pin.kdf, &pin.salt));
+        Some(KeptPin { version: 1, digits: pin.digits, kdf: pin.kdf, salt: pin.salt.clone(), chip: name, secret: BASE64.encode(kept), key, left: PIN_TRIES })
+    }
+
+    fn open(&self, chip: &dyn Chip, pin: &str) -> std::result::Result<DataKey, ChipError> {
+        let gone = |_| ChipError::Unavailable;
+        let wrapping = derive(pin, &self.salt, self.kdf).map_err(gone)?;
+        let kept = BASE64.decode(&self.secret).map_err(|_| ChipError::Unavailable)?;
+        let secret = chip.open(&self.chip, &Self::auth(&wrapping), &kept)?;
+        let plain = unseal(&Self::joined(&wrapping, &secret), &self.key, &associated("kept-pin", self.kdf, &self.salt));
+        plain.and_then(|plain| plain[..].try_into().ok()).map(Zeroizing::new).ok_or(ChipError::Unavailable)
     }
 }
 
@@ -459,14 +511,17 @@ struct State {
     corrupt: bool,
     file: Option<File>,
     open: Option<Open>,
-    /// Known since the vault was first opened in this run, with the tries left.
-    /// Locking keeps it.
-    pin: Option<(Pin, u8)>,
+    /// Known since the vault was first opened in this run. Locking keeps it.
+    pin: Option<Pin>,
+    /// What stands in for it until then.
+    kept: Option<KeptPin>,
+    /// Tries left, with either.
+    left: u8,
 }
 
 impl State {
     fn opened(&mut self, data_key: DataKey, contents: Contents) {
-        self.pin = contents.pin.clone().map(|pin| (pin, PIN_TRIES));
+        self.pin = contents.pin.clone();
         self.open = Some(Open { data_key, contents });
     }
 }
@@ -474,10 +529,13 @@ impl State {
 pub struct Vault {
     path: PathBuf,
     state: Mutex<State>,
+    chip: Option<Arc<dyn Chip>>,
+    /// Set while `keep_pin` runs.
+    keeping: AtomicBool,
 }
 
 impl Vault {
-    pub fn load(path: PathBuf) -> Self {
+    pub fn load(path: PathBuf, chip: Option<Arc<dyn Chip>>) -> Self {
         let (file, corrupt) = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
                 Ok(file) => (Some(file), false),
@@ -485,7 +543,10 @@ impl Vault {
             },
             Err(error) => (None, error.kind() != std::io::ErrorKind::NotFound),
         };
-        Vault { path, state: Mutex::new(State { corrupt, file, ..State::default() }) }
+        let kept = std::fs::read(path.with_file_name(PIN_FILE)).ok().and_then(|bytes| serde_json::from_slice::<KeptPin>(&bytes).ok());
+        let kept = kept.filter(|kept| kept.version == 1 && file.is_some() && chip.as_ref().is_some_and(|chip| chip.has(&kept.chip)));
+        let left = kept.as_ref().map_or(PIN_TRIES, |kept| kept.left.min(PIN_TRIES));
+        Vault { path, state: Mutex::new(State { corrupt, file, kept, left, open: None, pin: None }), chip, keeping: AtomicBool::new(false) }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -530,17 +591,25 @@ impl Vault {
             return Err(VaultError::Exists);
         }
         self.save(&file)?;
-        *state = State { file: Some(file), ..State::default() };
-        state.opened(data_key, contents);
+        self.replace(&mut state, file, data_key, contents);
         Ok(())
+    }
+
+    /// Another vault from now on.
+    fn replace(&self, state: &mut State, file: File, data_key: DataKey, contents: Contents) {
+        self.forget_pin(state);
+        *state = State { file: Some(file), left: PIN_TRIES, ..State::default() };
+        state.opened(data_key, contents);
     }
 
     pub fn unlock(&self, password: &str) -> Result<()> {
         let data_key = self.file()?.unwrap(password)?;
-        self.open_with(data_key)
+        self.open_with(data_key)?;
+        self.allow_pin();
+        Ok(())
     }
 
-    /// Only after `unlock` in this run.
+    /// In a new run only on a computer whose chip keeps the PIN.
     pub fn unlock_pin(&self, pin: &str) -> Result<()> {
         let data_key = self.try_pin(pin)?;
         self.open_with(data_key)
@@ -558,21 +627,108 @@ impl Vault {
 
     /// The data key, for the right PIN.
     fn try_pin(&self, given: &str) -> Result<DataKey> {
-        let (pin, left) = {
+        let (pin, kept, left) = {
             let mut state = self.state();
-            let (pin, left) = state.pin.as_mut().filter(|(_, left)| *left > 0).ok_or(VaultError::PinOff)?;
-            // Counted before it is tried: trying several at once gains nothing.
-            *left -= 1;
-            (pin.clone(), *left)
+            let (pin, kept) = (state.pin.clone(), state.kept.clone());
+            if state.left == 0 || (pin.is_none() && kept.is_none()) {
+                return Err(VaultError::PinOff);
+            }
+            // Counted before it is tried, on the disk too: trying several at
+            // once, or starting the app again, gains nothing.
+            let left = state.left - 1;
+            let counted = self.count(&mut state, left);
+            if pin.is_none() {
+                counted?;
+            }
+            (pin, kept, left)
         };
-        let Some(data_key) = pin.open(given)? else { return Err(if left == 0 { VaultError::PinOff } else { VaultError::BadPin(left) }) };
+        let data_key = match (&pin, &kept, &self.chip) {
+            (Some(pin), ..) => pin.open(given)?,
+            (None, Some(kept), Some(chip)) => match kept.open(&**chip, given) {
+                Ok(data_key) => {
+                    // The vault may be another one by now, or its PIN.
+                    let contents = self.file()?.contents(&data_key);
+                    if !contents.is_ok_and(|contents| contents.pin.is_some_and(|pin| pin.salt == kept.salt)) {
+                        self.forget_pin(&mut self.state());
+                        return Err(VaultError::PinOff);
+                    }
+                    Some(data_key)
+                }
+                Err(ChipError::Refused) => None,
+                Err(ChipError::Unavailable) => {
+                    // No try was made. The file stays for the next run.
+                    let mut state = self.state();
+                    let _ = self.count(&mut state, left + 1);
+                    state.kept = None;
+                    return Err(VaultError::PinOff);
+                }
+            },
+            _ => return Err(VaultError::PinOff),
+        };
+        let Some(data_key) = data_key else { return Err(if left == 0 { VaultError::PinOff } else { VaultError::BadPin(left) }) };
         self.allow_pin();
         Ok(data_key)
     }
 
+    fn count(&self, state: &mut State, left: u8) -> Result<()> {
+        state.left = left;
+        let Some(kept) = state.kept.as_mut().filter(|kept| kept.left != left) else { return Ok(()) };
+        kept.left = left;
+        self.save_pin(kept)
+    }
+
     fn allow_pin(&self) {
-        if let Some((_, left)) = &mut self.state().pin {
-            *left = PIN_TRIES;
+        let _ = self.count(&mut self.state(), PIN_TRIES);
+    }
+
+    fn save_pin(&self, kept: &KeptPin) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(kept).expect("plain data serializes");
+        write_atomic(&self.path.with_file_name(PIN_FILE), &bytes).map_err(|_| VaultError::Write)
+    }
+
+    fn forget_pin(&self, state: &mut State) {
+        if let (Some(kept), Some(chip)) = (state.kept.take(), &self.chip) {
+            chip.forget(&kept.chip);
+        }
+        let _ = std::fs::remove_file(self.path.with_file_name(PIN_FILE));
+    }
+
+    /// Whether this computer can take the PIN after a restart.
+    pub fn has_chip(&self) -> bool {
+        self.chip.is_some()
+    }
+
+    /// Have the chip keep the PIN that was just right, for the next run. Takes
+    /// seconds the first time; nothing to do after that.
+    pub fn keep_pin(&self, given: &str) {
+        let Some(chip) = &self.chip else { return };
+        if self.keeping.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.keep_with(&**chip, given);
+        self.keeping.store(false, Ordering::Release);
+    }
+
+    fn keep_with(&self, chip: &dyn Chip, given: &str) {
+        let current = |state: &State| Some((state.pin.clone()?, state.open.as_ref()?.data_key.clone()));
+        let is_kept = |state: &State, pin: &Pin| state.kept.as_ref().is_some_and(|kept| kept.salt == pin.salt);
+        let Some((pin, data_key)) = Some(self.state()).filter(|state| state.pin.as_ref().is_some_and(|pin| !is_kept(state, pin))).and_then(|state| current(&state)) else { return };
+        let Ok(wrapping) = derive(given, &pin.salt, pin.kdf) else { return };
+        if unseal(&wrapping, &pin.key, &associated("pin", pin.kdf, &pin.salt)).is_none() {
+            return;
+        }
+        let Some(mut kept) = KeptPin::new(chip, &pin, &wrapping, &data_key) else { return };
+        let mut state = self.state();
+        // Changed or turned off in the meantime.
+        if state.pin.as_ref().is_none_or(|now| now.salt != pin.salt) {
+            return chip.forget(&kept.chip);
+        }
+        self.forget_pin(&mut state);
+        kept.left = state.left;
+        if self.save_pin(&kept).is_ok() {
+            state.kept = Some(kept);
+        } else {
+            chip.forget(&kept.chip);
         }
     }
 
@@ -582,7 +738,9 @@ impl Vault {
 
     /// How many digits the PIN has, while one works.
     pub fn pin_digits(&self) -> Option<usize> {
-        self.state().pin.as_ref().filter(|(_, left)| *left > 0).map(|(pin, _)| pin.digits)
+        let state = self.state();
+        let digits = state.pin.as_ref().map(|pin| pin.digits).or(state.kept.as_ref().map(|kept| kept.digits));
+        digits.filter(|_| state.left > 0)
     }
 
     /// Set the PIN, or another one.
@@ -601,7 +759,9 @@ impl Vault {
             contents.pin = Some(sealed.clone());
             Ok::<(), VaultError>(())
         })?;
-        self.state().pin = Some((sealed, PIN_TRIES));
+        let mut state = self.state();
+        self.forget_pin(&mut state);
+        (state.pin, state.left) = (Some(sealed), PIN_TRIES);
         Ok(())
     }
 
@@ -610,7 +770,9 @@ impl Vault {
             contents.pin = None;
             Ok::<(), VaultError>(())
         })?;
-        self.state().pin = None;
+        let mut state = self.state();
+        self.forget_pin(&mut state);
+        state.pin = None;
         Ok(())
     }
 
@@ -671,8 +833,7 @@ impl Vault {
             Err(_) => return Err(VaultError::Write),
         };
         self.save(&file)?;
-        *state = State { file: Some(file), ..State::default() };
-        state.opened(data_key, contents);
+        self.replace(&mut state, file, data_key, contents);
         Ok(kept)
     }
 
@@ -704,9 +865,11 @@ pub fn new_token() -> Zeroizing<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chip::fake::Fake;
+    use std::sync::atomic::Ordering::SeqCst;
 
     fn vault(dir: &tempfile::TempDir) -> Vault {
-        Vault::load(dir.path().join("vault.json"))
+        Vault::load(dir.path().join("vault.json"), None)
     }
 
     fn contents() -> Contents {
@@ -771,6 +934,7 @@ mod tests {
         assert!(serde_json::to_string(&settings).unwrap().contains(r#""approval":"ask""#));
     }
 
+    /// Without a security chip.
     #[test]
     fn a_pin_opens_the_vault_again_until_the_app_ends() {
         let dir = tempfile::tempdir().unwrap();
@@ -814,6 +978,89 @@ mod tests {
         again.verify_pin("482913").unwrap();
         again.clear_pin().unwrap();
         assert_eq!(again.verify_pin("482913"), Err(VaultError::PinOff));
+    }
+
+    #[test]
+    fn a_chip_lets_the_pin_open_the_vault_in_the_next_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let chip = Arc::new(Fake::default());
+        let run = || Vault::load(dir.path().join("vault.json"), Some(chip.clone()));
+        let kept = || std::fs::read_to_string(dir.path().join("pin.json"));
+        let first = run();
+        first.create("correct horse", contents()).unwrap();
+        first.set_pin("correct horse", "482913").unwrap();
+        first.keep_pin("000000");
+        assert!(kept().is_err(), "only the right PIN is kept");
+        first.keep_pin("482913");
+        first.keep_pin("482913");
+        assert_eq!(chip.count(), 1);
+        assert!(!kept().unwrap().contains("482913"));
+
+        let next = run();
+        assert_eq!(next.pin_digits(), Some(6));
+        assert_eq!(next.unlock_pin("482914"), Err(VaultError::BadPin(4)));
+        assert_eq!(chip.wrong.load(SeqCst), 1);
+        // Starting again brings no tries back; the right one does.
+        let next = run();
+        assert_eq!(next.unlock_pin("482914"), Err(VaultError::BadPin(3)));
+        next.unlock_pin("482913").unwrap();
+        assert_eq!(next.read(|c| c.token.to_string()).unwrap(), "the-token-in-the-vault");
+        // Nor do the tries made while it was open.
+        for left in (1..PIN_TRIES).rev() {
+            assert_eq!(next.verify_pin("000000"), Err(VaultError::BadPin(left)));
+        }
+        assert_eq!(next.verify_pin("000000"), Err(VaultError::PinOff));
+        let next = run();
+        assert_eq!((next.pin_digits(), next.unlock_pin("482913")), (None, Err(VaultError::PinOff)));
+        next.unlock("correct horse").unwrap();
+        run().unlock_pin("482913").unwrap();
+
+        // The chip does not answer: no try is lost, and it works again later.
+        chip.away.store(true, SeqCst);
+        let next = run();
+        assert_eq!((next.unlock_pin("482913"), next.pin_digits()), (Err(VaultError::PinOff), None));
+        chip.away.store(false, SeqCst);
+        assert_eq!(run().unlock_pin("482914"), Err(VaultError::BadPin(4)));
+        run().unlock_pin("482913").unwrap();
+
+        // Another master password changes nothing; another PIN does at once.
+        let next = run();
+        next.unlock_pin("482913").unwrap();
+        next.change_password("correct horse", "another one").unwrap();
+        run().unlock_pin("482913").unwrap();
+        next.change_pin("482913", "1357").unwrap();
+        assert_eq!((chip.count(), run().pin_digits()), (0, None));
+        next.keep_pin("482913");
+        assert_eq!(chip.count(), 0);
+        next.keep_pin("1357");
+        assert_eq!((chip.count(), run().pin_digits()), (1, Some(4)));
+
+        // What is on the disk is worth nothing on another computer.
+        assert_eq!(vault(&dir).unlock_pin("1357"), Err(VaultError::PinOff));
+        let other = Vault::load(dir.path().join("vault.json"), Some(Arc::new(Fake::default())));
+        assert_eq!(other.unlock_pin("1357"), Err(VaultError::PinOff));
+
+        // A PIN that was turned off stays off, even if its file comes back.
+        let (stale, held) = (kept().unwrap(), chip.count());
+        assert_eq!(held, 1);
+        let name = serde_json::from_str::<KeptPin>(&stale).unwrap().chip;
+        let copy = Arc::new(Fake::default());
+        copy.copy(&chip, &name);
+        next.clear_pin().unwrap();
+        assert!(kept().is_err() && chip.count() == 0);
+        std::fs::write(dir.path().join("pin.json"), &stale).unwrap();
+        let next = Vault::load(dir.path().join("vault.json"), Some(copy));
+        assert_eq!(next.unlock_pin("1357"), Err(VaultError::PinOff));
+        assert!(kept().is_err() && !next.is_unlocked());
+
+        // Nor does it outlive the vault it is for.
+        next.unlock("another one").unwrap();
+        next.set_pin("another one", "2468").unwrap();
+        next.keep_pin("2468");
+        let old = std::fs::read(dir.path().join("vault.json")).unwrap();
+        next.restore(&old, &Opener::Password(Zeroizing::new("another one".into()))).unwrap();
+        assert!(kept().is_err());
+        next.verify_pin("2468").unwrap();
     }
 
     #[test]

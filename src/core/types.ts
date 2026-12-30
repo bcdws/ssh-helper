@@ -87,6 +87,8 @@ export interface CoreState {
   pinDigits: number | null;
   /** A PIN is set, though it may not work now. */
   pinSet: boolean;
+  /** Whether a security chip lets the PIN open the vault after a restart too. */
+  chip: boolean;
   hosts: Host[];
   keys: Key[];
   settings: Settings | null;
