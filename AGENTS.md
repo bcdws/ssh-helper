@@ -12,7 +12,7 @@ nsh.json  App.tsx  src/   界面：NSH（Native Shell）TSX，只负责显示和
   src/ui/                组件和图标；页面只用这里的组件，规则见 DESIGN.md
   src/pages/             各个页面
   src/test/              界面测试用的假核心
-bin/                     ssh-core.exe，不进 git，打包前从 WSL 复制过来
+bin/                     ssh-core.exe，不进 git，打包前从编译结果复制过来
 scripts/release.ps1       打包、签名，结果在 dist/
 .github/workflows/       ci.yml 测试；release.yml 推送 v* 标签时发版
 core/                     后台核心 ssh-core.exe：Rust，SSH 连接池、保险库、审批、护栏、HTTP MCP
@@ -24,17 +24,21 @@ core/                     后台核心 ssh-core.exe：Rust，SSH 连接池、保
 ## 开发
 
 - 界面：需要 NSH 0.11.1 或更新（`nsh upgrade`）。`nsh check`、`nsh build`、`nsh test`、`nsh run`。不需要 Rust。
-- 核心：Windows 上没有 Rust，用 WSL 里的 Rust 编译。在 Windows 终端里可以直接这样调：
+- 核心：在 Windows 上编译，需要 Rust（`x86_64-pc-windows-msvc`）和 Visual Studio 生成工具（C++ 链接器、Windows SDK）。编译产物放在仓库外。在 PowerShell 里：
   ```powershell
-  # 测试（需要 WSL 里有 /usr/sbin/sshd 和 ssh-keygen）
-  wsl bash -lc 'cd /mnt/d/work2/SshHelper.NSH/core && CARGO_TARGET_DIR=$HOME/.cache/ssh-helper-target cargo test'
-  # 生成 ssh-core.exe，在 WSL 的 ~/.cache/ssh-helper-target-win/x86_64-pc-windows-msvc/release/
-  wsl bash -lc 'cd /mnt/d/work2/SshHelper.NSH/core && CARGO_TARGET_DIR=$HOME/.cache/ssh-helper-target-win cargo xwin build --release --target x86_64-pc-windows-msvc'
+  $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\ssh-helper-target"
+  cd D:\work2\SshHelper.NSH\core
+  cargo build --release --locked --target x86_64-pc-windows-msvc
   # 复制到 bin/，再打包（结果在 .nsh/out/）
-  wsl bash -lc 'mkdir -p /mnt/d/work2/SshHelper.NSH/bin && cp $HOME/.cache/ssh-helper-target-win/x86_64-pc-windows-msvc/release/ssh-core.exe /mnt/d/work2/SshHelper.NSH/bin/'
+  cd ..
+  New-Item -ItemType Directory -Force bin | Out-Null
+  Copy-Item "$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\ssh-core.exe" bin\
   nsh package --target windows
   ```
-  编译产物不要放在 `/mnt/d`，很慢。
+- 核心测试要用到 Linux 的 sshd，在 WSL 里跑（需要 `/usr/sbin/sshd` 和 `ssh-keygen`），CI 里也会跑：
+  ```powershell
+  wsl bash -lc 'cd /mnt/d/work2/SshHelper.NSH/core && CARGO_TARGET_DIR=$HOME/.cache/ssh-helper-target cargo test'
+  ```
 - `asset:/` 程序在 `nsh run` 下不可用，只在打包后的应用里可用。
 
 ## 发版

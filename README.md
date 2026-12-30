@@ -60,4 +60,4 @@ AI 客户端的配置不在备份里，要在新电脑上重新添加；访问�
 
 ## 开发
 
-需要 NSH 0.11.1 或更新；改核心还需要 WSL 里的 Rust。命令和约定见 [AGENTS.md](AGENTS.md)，设计见 [docs/PLAN.md](docs/PLAN.md)，界面规则见 [DESIGN.md](DESIGN.md)。
+需要 NSH 0.11.1 或更新；改核心还需要 Rust 和 Visual Studio 生成工具，跑核心测试需要 WSL。命令和约定见 [AGENTS.md](AGENTS.md)，设计见 [docs/PLAN.md](docs/PLAN.md)，界面规则见 [DESIGN.md](DESIGN.md)。
