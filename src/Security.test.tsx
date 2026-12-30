@@ -89,6 +89,8 @@ test("asks once for what follows, as long as the setting says", async () => {
   await app.type("label:主密码", PASSWORD);
   await app.press("role:button[更改]");
   await app.waitFor("role:button[允许，4 小时内不再问]");
+  // The buttons answer only after a moment.
+  await app.wait(700);
   await app.press("role:button[允许，4 小时内不再问]");
   await app.waitFor("codex 要在 db-1 上执行命令");
   await app.wait(700);
