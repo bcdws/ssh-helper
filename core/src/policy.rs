@@ -872,52 +872,52 @@ pub struct Rule {
 pub static RULES: &[Rule] = &[
     Rule {
         id: "danger.rm-root",
-        title: "删除或移走系统关键目录或文件",
+        title: "deletes or moves away a system directory or file",
         test: |segment, context| removal_hits(segment, context).iter().any(|hit| !hit.unset),
-        reason: "这条命令会删除或移走根目录、系统目录树、启动与登录必需的目录、账户文件或核心程序与 C 库，系统将无法启动或无法登录，只能从备份或面板重建。",
-        suggestion: "先 `ls -lh <path>` 确认目标，只删除业务目录或应用自己的目录（如 /etc/<app>、/usr/local/<app>）下的明确路径；系统目录的维护交给包管理器，或在维护窗口由人工执行。",
+        reason: "The target is the root, a system directory, something booting or logging in needs, an account file, or a core program or library. The machine would no longer boot or let anyone in; only a backup or a reinstall brings it back.",
+        suggestion: "Name an exact path inside the application's own directory (/etc/<app>, /usr/local/<app>, a data directory). System directories belong to the package manager, or to the user by hand.",
     },
     Rule {
         id: "danger.empty-var-delete",
-        title: "删除目标含可能为空的变量",
+        title: "the delete target has a variable that may be empty",
         test: |segment, context| removal_hits(segment, context).iter().any(|hit| hit.unset),
-        reason: "目标里的变量在这条命令里没有赋值（不带 session 时每次调用都是新 shell，之前设置的变量已经不在了）；变量为空时，目标会展开成根目录或系统关键目录。",
-        suggestion: "在同一条命令里先给变量赋值，或写成 ${VAR:?} 让变量为空时直接报错退出；也可以直接写绝对路径。",
+        reason: "The variable is not set in this command, and without `session` every call is a new shell, so nothing set earlier is left. Empty, the target becomes the root or a system directory.",
+        suggestion: "Set the variable in the same command, write ${VAR:?} so that an empty one stops it, or write the absolute path.",
     },
     Rule {
         id: "danger.fs-format",
-        title: "格式化、分区或抹除磁盘",
+        title: "formats, partitions or wipes a disk",
         test: formats_disk,
-        reason: "格式化、重新分区或抹除会瞬间销毁磁盘上的文件系统，内容只能从备份或面板重建。",
-        suggestion: "先确认设备与挂载状态：lsblk、findmnt <dev>、mount | grep <dev>；这类操作应在维护窗口由人工执行。对镜像文件或 swap 文件操作不受限制。",
+        reason: "It destroys the file systems on the disk at once; only a backup or a reinstall brings them back.",
+        suggestion: "The user should do this by hand. Image files and swap files are not restricted.",
     },
     Rule {
         id: "danger.dd-device",
-        title: "把数据直接写入设备",
+        title: "writes data straight to a device",
         test: |segment, context| re!(r"\bdd\b").is_match(segment) && dd_targets(segment).any(|word| names_device(&[word], context)),
-        reason: "把镜像或数据直接写到设备会覆盖磁盘与文件系统，原内容只能从备份或面板重建。",
-        suggestion: "只对具体文件做有界写入：dd if=… of=/tmp/probe bs=1M count=10；确认设备与挂载状态用 lsblk、findmnt <dev>。",
+        reason: "It overwrites the disk and its file systems; only a backup or a reinstall brings them back.",
+        suggestion: "Write to a regular file instead, with a bounded size.",
     },
     Rule {
         id: "danger.overwrite-device",
-        title: "覆写块设备或账户/启动关键文件",
+        title: "overwrites a block device or a file that booting or logging in needs",
         test: overwrites,
-        reason: "覆写或截断块设备、/boot、账户文件、fstab 或核心程序与 C 库，会立刻破坏文件系统、启动或登录，系统通常只能从备份或面板重建。",
-        suggestion: "应用配置（/etc/<app>/、/usr/local/、业务目录）可以直接写；账户用 useradd/usermod/passwd 维护，fstab 按行修改；先 `ls -lh <file>` 确认目标。不要覆写设备文件或系统关键文件。",
+        reason: "Overwriting or truncating a block device, /boot, an account file, fstab, or a core program or library breaks the file system, booting or logging in at once.",
+        suggestion: "Application files (/etc/<app>, /usr/local, data directories) can be written directly. Change accounts with useradd, usermod or passwd, and fstab line by line.",
     },
     Rule {
         id: "danger.recursive-chmod-root",
-        title: "递归修改系统目录权限",
+        title: "changes permissions of a system directory recursively",
         test: changes_permissions,
-        reason: "递归修改根目录、系统目录或启动与登录必需目录的权限，会让服务、登录与提权通道失效，系统通常只能从备份或面板重建。",
-        suggestion: "只对需要的具体目录授权（应用目录、/usr/local/<app>、业务目录不受限制）；先 `ls -ld <dir>` 与 `namei -l <path>` 确认目标；批量修复系统权限用包管理器校验。",
+        reason: "Services, logins and sudo stop working; usually only a backup or a reinstall repairs it.",
+        suggestion: "Change only the directory that needs it: the application's own, /usr/local/<app> and data directories are not restricted. To repair system permissions, use the package manager.",
     },
     Rule {
         id: "danger.remove-essential",
-        title: "强制卸载系统必需的软件包",
+        title: "forces out a package the system needs",
         test: |segment, _| removes_essential(segment),
-        reason: "强制卸载 C 库、shell、systemd、coreutils 或包管理器本身，系统会立刻无法运行程序或无法启动，只能从备份或面板重建。",
-        suggestion: "普通的安装、升级、卸载不受限制；必需软件包不要绕过包管理器的保护去卸载，需要替换时在维护窗口由人工执行。",
+        reason: "Without the C library, the shell, systemd, coreutils or the package manager, programs no longer run or the machine no longer boots.",
+        suggestion: "Ordinary installs, upgrades and removals are not restricted. Do not bypass the package manager's protection; the user should replace such a package by hand.",
     },
 ];
 
@@ -1155,35 +1155,36 @@ pub fn evaluate(command: &str, shell: &Shell) -> Option<Denial> {
 }
 
 /// Whether an upload target is one of the unrecoverable destinations. Config
-/// files under `/etc` (fstab included) stay writable.
-pub fn protected_write_path(path: &str) -> Option<Denial> {
-    let clean = normalize_target_path(path, "/root");
+/// files under `/etc` (fstab included) stay writable. SFTP starts in `home`, so
+/// a relative path is judged from there.
+pub fn protected_write_path(path: &str, home: &str) -> Option<Denial> {
+    let mut clean = normalize_target_path(path, home);
     if !clean.starts_with('/') {
-        return None;
+        clean = normalize_target_path(&format!("{home}/{clean}"), home);
     }
     let deny = |rule, title, reason, suggestion| Some(Denial { rule, title, reason, suggestion, matches: vec![(rule, title)] });
     if is_writable_device(&clean) {
         return deny(
             "danger.write-device",
-            "写入块设备",
-            "把文件写到块设备会覆盖磁盘与文件系统，原内容只能从备份或面板重建。",
-            "上传目标应是普通文件；镜像写入应在维护窗口用人工确认的设备路径执行。",
+            "writes to a block device",
+            "It overwrites the disk and its file systems; only a backup or a reinstall brings them back.",
+            "Upload to a regular file. The user should write an image to a device by hand.",
         );
     }
     if re!(r"^/(?:boot|proc|sys)(?:/|$)").is_match(&clean) {
         return deny(
             "danger.write-system",
-            "写入系统关键路径",
-            "覆盖 /boot、/proc 或 /sys 下的内容会让系统无法启动或让内核状态失效。",
-            "这类文件由包管理器或维护窗口维护；请改到业务目录或普通配置文件。",
+            "writes to a system path",
+            "Overwriting files in /boot, /proc or /sys can keep the machine from booting or break the running kernel.",
+            "These belong to the package manager; use a data directory or an ordinary configuration file.",
         );
     }
     if is_critical_file(trim_slash(&clean), true) {
         return deny(
             "danger.write-critical-file",
-            "写入账户文件或核心程序",
-            "改写账户文件（passwd、shadow、group、sudoers）或核心程序与 C 库，会让登录、提权或所有程序立刻失效。",
-            "账户用 useradd/usermod/passwd/visudo 维护；核心程序与库由包管理器维护。",
+            "writes to an account file or a core program",
+            "Replacing passwd, shadow, group, sudoers, or a core program or library breaks logins, sudo or every program at once.",
+            "Change accounts with useradd, usermod, passwd or visudo; core programs and libraries belong to the package manager.",
         );
     }
     None
@@ -1196,18 +1197,18 @@ pub fn format_denial(denial: &Denial, alias: &str) -> String {
         .matches
         .iter()
         .filter(|(rule, _)| *rule != denial.rule)
-        .map(|(rule, title)| format!("{rule}（{title}）"))
+        .map(|(rule, title)| format!("{rule} ({title})"))
         .collect();
-    let mut lines = vec![format!("[policy] 命令被拒绝（规则 {}）: {}", denial.rule, denial.title), format!("主机 {alias}")];
+    let mut lines = vec![format!("[policy] refused on {alias}: {} ({})", denial.title, denial.rule)];
     if !others.is_empty() {
-        lines.push(format!("同时命中: {}", others.join("、")));
+        lines.push(format!("Also: {}", others.join(", ")));
     }
-    lines.push(format!("原因: {}", denial.reason));
-    lines.push(format!("建议: {}", denial.suggestion));
+    lines.push(format!("Why: {}", denial.reason));
+    lines.push(format!("Instead: {}", denial.suggestion));
     lines.join("\n")
 }
 
 /// The model-facing text for a refused upload target.
 pub fn format_path_denial(denial: &Denial, path: &str) -> String {
-    format!("[policy] {}：{path}\n{}\n建议: {}", denial.title, denial.reason, denial.suggestion)
+    format!("[policy] refused upload to {path}: {} ({})\nWhy: {}\nInstead: {}", denial.title, denial.rule, denial.reason, denial.suggestion)
 }

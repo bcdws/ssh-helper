@@ -219,6 +219,17 @@ test("shows the token only as dots, and copies it", async () => {
   expect(app.clipboard()).toContain("http://127.0.0.1:7319/mcp");
 });
 
+test("lists the AI's tools, and whether they ask", async () => {
+  const app = await launch();
+  await app.press("role:tab[客户端]");
+  for (const name of ["ssh_hosts", "ssh_run", "ssh_transfer"]) expect(app.shows(name)).toBe(true);
+  expect(app.shows("text:/^Run a shell command on a host/")).toBe(true);
+  expect(app.shows("列出主机不询问，其余的先问你")).toBe(true);
+  const free = await launch({ settings: { approval: "off", grantMinutes: 10, autoLockMinutes: 0 } });
+  await free.press("role:tab[客户端]");
+  expect(free.shows("现在都不询问，只有护栏会拦")).toBe(true);
+});
+
 test("a notice of the main window never covers a request's buttons", async () => {
   const app = await launch({ approvals: [asks.plain] });
   await app.press("role:button[测试] >> nth=0");

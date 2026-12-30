@@ -388,6 +388,7 @@ impl Service {
                 "running": lock(&self.running).task.is_some(),
                 "error": lock(&self.running).error.clone(),
                 "clients": self.mcp.clients(),
+                "tools": crate::tools::shown(),
             },
             "approvals": self.core.approvals.list(),
             "pinDigits": vault.pin_digits(),

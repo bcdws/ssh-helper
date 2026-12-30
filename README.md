@@ -17,7 +17,7 @@ Windows 桌面应用，常驻托盘。界面用 [NSH](https://nsh.dev)，后台�
 | 工具 | 作用 | 参数 |
 |---|---|---|
 | `ssh_hosts` | 列出主机 | 无 |
-| `ssh_run` | 执行命令；读、搜、改文件也用它 | `host`、`command`，可选 `session`、`expectedMs`、`background` |
+| `ssh_run` | 执行命令；读、搜、改文件也用它 | `host`、`command`，可选 `session`、`expectedMs`、`background`（不能和 `session` 一起用） |
 | `ssh_transfer` | 上传或下载一个文件 | `direction`、`host`、`localPath`、`remotePath` |
 
 不提供终端、文件管理面板和端口转发。

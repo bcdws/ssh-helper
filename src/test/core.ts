@@ -26,7 +26,11 @@ const event = (id: number, more: Partial<Activity>): Activity => ({
 
 export const sample = (): CoreState => ({
   vault: "open",
-  server: { port: 7319, running: true, error: null, clients: ["claude-code", "codex"] },
+  server: { port: 7319, running: true, error: null, clients: ["claude-code", "codex"], tools: [
+    { name: "ssh_hosts", title: "List SSH hosts", description: "List the SSH hosts: alias, address, state, the user's note, and how the last command or failed call ended." },
+    { name: "ssh_run", title: "Run remote command", description: "Run a shell command on a host. Each call is a fresh shell unless `session` is given. There is no terminal and no input. Also use it to read, search and edit files; long output is cut in the middle, so filter on the host. A non-zero exit ends with [exit code N], a failed call with [error: <code>]." },
+    { name: "ssh_transfer", title: "Transfer file", description: "Copy one file between the user's computer and a host over SFTP. Missing parent directories are created; an existing file is replaced." },
+  ] },
   approvals: [],
   pinDigits: null,
   pinSet: false,

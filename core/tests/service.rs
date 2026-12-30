@@ -136,8 +136,19 @@ async fn only_a_local_client_with_the_token_gets_in() {
     let listed: Value = client.post(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await.json().await.unwrap();
     let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["ssh_hosts", "ssh_run", "ssh_transfer"]);
+    let shown = app.service.state()["server"]["tools"].clone();
+    for (tool, shown) in listed["result"]["tools"].as_array().unwrap().iter().zip(shown.as_array().unwrap()) {
+        assert_eq!((&tool["name"], &tool["description"], &tool["annotations"]["title"]), (&shown["name"], &shown["description"], &shown["title"]));
+    }
     assert!(listed.to_string().len() < 3600, "the tool list is part of every conversation: {}", listed.to_string().len());
     assert_eq!(client.post(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.status(), 202);
+
+    // After a restart, a client learns that its session is gone.
+    let mut old = client.clone();
+    old.session = Some("gone".into());
+    let reply = old.post(json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).await;
+    assert_eq!(reply.status(), 404);
+    assert_eq!(reply.json::<Value>().await.unwrap()["error"]["code"], -32001);
 
     // The secrets are neither in the files nor in what the window is sent.
     for file in ["settings.json", "vault.json"] {
@@ -402,12 +413,38 @@ async fn sessions_files_and_background_work() {
     let (text, _) = client.call("ssh_run", json!({ "host": "box", "command": "sleep 0.1", "background": true })).await;
     assert!(text.contains("[started] pid="), "{text}");
 
+    // An argument that would be ignored is refused, before anything runs.
+    let marker = app.dir.path().join("ran");
+    let command = format!("touch {}", marker.display());
+    for (more, says) in [
+        (json!({ "cwd": "/srv" }), "no argument \"cwd\"; it takes "),
+        (json!({ "session": "main", "background": true }), "leave session out"),
+        (json!({ "expectedMs": "10m" }), "expectedMs must be a number"),
+    ] {
+        let mut args = json!({ "host": "box", "command": command });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let (text, error) = client.call("ssh_run", args).await;
+        assert!(error && text.contains(says) && text.contains("[error: invalid_argument]"), "{text}");
+    }
+    assert!(!marker.exists());
+    let (text, error) = client.call("ssh_run", json!({ "host": "box", "command": "echo hi", "expectedMs": "2000", "session": null, "cwd": null })).await;
+    assert!(!error && text.ends_with("hi\n"), "{text}");
+    assert!(!client.call("ssh_hosts", json!({ "random_string": "x" })).await.1);
+
     let (local, remote) = (app.dir.path().parent().unwrap().join(format!("{}.txt", free_port())), sshd.dir.path().join("deep/file.txt"));
     std::fs::write(&local, "hello").unwrap();
     let args = |direction: &str, local: &std::path::Path| json!({ "direction": direction, "host": "box", "localPath": local, "remotePath": remote });
     let (text, error) = client.call("ssh_transfer", args("upload", &local)).await;
     assert!(!error && text.contains("uploaded 5 bytes"), "{text}");
     assert_eq!(std::fs::read_to_string(&remote).unwrap(), "hello");
+    // A relative path is judged from the home. (Nobody can make a file there, should it get through.)
+    let climbing = json!({ "direction": "upload", "host": "box", "localPath": local, "remotePath": "../../proc/ssh-helper-test" });
+    let (text, error) = client.call("ssh_transfer", climbing).await;
+    assert!(error && text.contains("[error: policy_denied]"), "{text}");
+    // `~/` is the home, not a directory of that name; from there, up to the root and down again.
+    let from_home = json!({ "direction": "download", "host": "box", "localPath": local, "remotePath": format!("~/{}{}", "../".repeat(12), remote.display()) });
+    let (text, error) = client.call("ssh_transfer", from_home).await;
+    assert!(!error && text.contains("downloaded 5 bytes"), "{text}");
     std::fs::remove_file(&local).unwrap();
     let own = client.call("ssh_transfer", args("download", &app.dir.path().join("vault.json"))).await;
     assert!(own.1 && own.0.contains("[error: local_path]"), "{}", own.0);

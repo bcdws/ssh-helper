@@ -79,9 +79,16 @@ export interface Settings {
   autoLockMinutes: number;
 }
 
+/** What the AI can call, in the words it is given. */
+export interface Tool {
+  name: string;
+  title: string;
+  description: string;
+}
+
 export interface CoreState {
   vault: "missing" | "locked" | "open" | "corrupt";
-  server: { port: number; running: boolean; error: string | null; clients: string[] };
+  server: { port: number; running: boolean; error: string | null; clients: string[]; tools: Tool[] };
   approvals: Approval[];
   /** How many digits the PIN has; null while only the master password works. */
   pinDigits: number | null;

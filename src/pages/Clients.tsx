@@ -1,5 +1,6 @@
 import { signal, Text, View } from "nsh";
-import { call, server } from "../core/store";
+import { call, server, settings } from "../core/store";
+import type { ApprovalMode } from "../core/types";
 import { Button, Card, Code, confirm, CopyButton, Dot, Notice, notify, Page, Row, Section, Segments } from "../ui";
 import { action } from "../ui/action";
 
@@ -14,6 +15,12 @@ const WHERE: Record<Kind, string> = {
   claude: "在终端里运行",
   codex: "加到 ~/.codex/config.toml",
   json: "加到客户端的 MCP 配置，例如 ~/.cursor/mcp.json",
+};
+
+const ASKS: Record<ApprovalMode, string> = {
+  ask: "列出主机不询问，其余的先问你",
+  password: "列出主机不询问，其余的要你输入主密码或 PIN",
+  off: "现在都不询问，只有护栏会拦",
 };
 
 function config(kind: Kind, url: string, token: string): string {
@@ -82,6 +89,17 @@ export function Clients() {
             {config(kind(), url(), "••••••••")}
           </Code>
         </View>
+      </Section>
+      <Section title="AI 能用的工具" help={ASKS[settings()?.approval ?? "ask"]}>
+        <Card>
+          <Each of={server()?.tools ?? []}>
+            {(tool) => (
+              <Row title={tool().title} help={tool().description}>
+                <Text class="font-mono text-xs text-muted-foreground select-text">{tool().name}</Text>
+              </Row>
+            )}
+          </Each>
+        </Card>
       </Section>
       <Card>
         <Row title="访问令牌" help="怀疑泄露时更换">

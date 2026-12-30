@@ -291,8 +291,11 @@ impl Mcp {
         let Some(caller) = header(&headers, SESSION_HEADER).map(str::to_string) else {
             return plain(StatusCode::BAD_REQUEST, "missing Mcp-Session-Id: initialize first");
         };
-        // 404 tells the client to initialize again, as after a restart.
-        let Some(session) = lock(&self.sessions).get(&caller).cloned() else { return plain(StatusCode::NOT_FOUND, "unknown session") };
+        // 404 tells the client to initialize again, as after a restart. Some
+        // look for this code too, to tell it from a wrong address.
+        let Some(session) = lock(&self.sessions).get(&caller).cloned() else {
+            return (StatusCode::NOT_FOUND, json_reply(&error(&Value::Null, -32001, "Session not found"))).into_response();
+        };
         session.used.store(self.clock.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
         let is_call = |message: &Value| message["method"] == "tools/call" && !message["id"].is_null();
         if let Some(batch) = message.as_array() {

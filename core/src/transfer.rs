@@ -58,6 +58,16 @@ pub fn check_local_path(path: &str, private_dir: &Path) -> Result<PathBuf> {
     Ok(local)
 }
 
+/// SFTP does not know `~`: it would make a directory of that name. A relative
+/// path starts at the login's home, which is what `~/` means.
+pub fn from_home(remote: &str) -> String {
+    match remote.strip_prefix("~/").map(|rest| rest.trim_start_matches('/')) {
+        Some("") => ".".into(),
+        Some(rest) => rest.into(),
+        None => remote.into(),
+    }
+}
+
 fn remote_failure(remote: &str, error: &SftpError) -> Failure {
     let code = match error {
         SftpError::Timeout | SftpError::IO(_) => Code::TransportLost,
@@ -183,6 +193,13 @@ pub async fn run(connection: &Arc<Connection>, transfer: Transfer) -> Result<Tra
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tilde_means_the_home() {
+        for (given, sent) in [("~/a/b", "a/b"), ("~//etc/x", "etc/x"), ("~/", "."), ("/srv/~/x", "/srv/~/x"), ("~x", "~x"), ("a", "a")] {
+            assert_eq!(from_home(given), sent);
+        }
+    }
 
     #[test]
     fn local_paths_must_be_absolute_and_not_ours() {

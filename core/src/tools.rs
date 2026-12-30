@@ -55,6 +55,12 @@ impl Call {
     }
 }
 
+/// Name, title and description of each tool, for the window.
+pub fn shown() -> Value {
+    let tools = definitions();
+    tools.as_array().into_iter().flatten().map(|tool| json!({ "name": tool["name"], "title": tool["annotations"]["title"], "description": tool["description"] })).collect()
+}
+
 pub fn definitions() -> Value {
     json!([
         {
@@ -65,14 +71,14 @@ pub fn definitions() -> Value {
         },
         {
             "name": "ssh_run",
-            "description": "Run a shell command on a host. Each call is a fresh shell unless `session` is given. Also use it to read, search and edit files; long output is cut in the middle, so filter on the host (grep -m, tail -n, sed -n). A failed call ends with [error: <code>].",
+            "description": "Run a shell command on a host. Each call is a fresh shell unless `session` is given. There is no terminal and no input. Also use it to read, search and edit files; long output is cut in the middle, so filter on the host. A non-zero exit ends with [exit code N], a failed call with [error: <code>].",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "host": { "type": "string", "description": "Host alias from ssh_hosts." },
                     "command": { "type": "string" },
-                    "session": { "type": "string", "description": "Name of a session that keeps the working directory and exported variables between calls." },
-                    "expectedMs": { "type": "number", "description": "Estimated run time of slow work (builds, backups). The command is killed after 3 times this." },
+                    "session": { "type": "string", "description": "Name of a session that keeps the working directory and exported variables between calls. Not with background." },
+                    "expectedMs": { "type": "number", "description": "Estimated run time of slow work. The command is killed after 3 times this, at most 30 min; without it the limit is guessed from the command, often 90 s." },
                     "background": { "type": "boolean", "description": "Start detached and return its pid and log path at once: for daemons and long jobs, instead of a trailing &." }
                 },
                 "required": ["host", "command"]
@@ -88,7 +94,7 @@ pub fn definitions() -> Value {
                     "direction": { "type": "string", "enum": ["upload", "download"], "description": "upload: localPath to remotePath; download: the other way." },
                     "host": { "type": "string", "description": "Host alias from ssh_hosts." },
                     "localPath": { "type": "string", "description": format!("Absolute path on the user's computer ({}).", std::env::consts::OS) },
-                    "remotePath": { "type": "string" }
+                    "remotePath": { "type": "string", "description": "Absolute, or relative to the login's home (~/ works)." }
                 },
                 "required": ["direction", "host", "localPath", "remotePath"]
             },
@@ -114,9 +120,37 @@ fn text_arg<'a>(args: &'a Value, name: &str) -> Result<&'a str> {
     args[name].as_str().filter(|value| !value.trim().is_empty()).ok_or_else(|| Failure::invalid(format!("{name} is required")))
 }
 
+/// An argument that is left unread changes what the call does: with a made-up
+/// `cwd`, the command would run in another directory than the agent thinks.
+/// `ssh_hosts` is not checked: some clients send one to a tool that takes none.
+fn known_args(tool: &str, args: &Value) -> Result<()> {
+    let tools = definitions();
+    let known = tools.as_array().into_iter().flatten().find(|one| one["name"] == tool).map(|one| &one["inputSchema"]["properties"]).and_then(Value::as_object);
+    let Some(known) = known else { return Ok(()) };
+    match args.as_object().into_iter().flatten().find(|(name, value)| !value.is_null() && !known.contains_key(*name)) {
+        Some((name, _)) => {
+            let names: Vec<&str> = known.keys().map(String::as_str).collect();
+            Err(Failure::invalid(format!("nothing ran: {tool} has no argument \"{}\"; it takes {}", crate::redact::one_line(name, 60), names.join(", "))))
+        }
+        None => Ok(()),
+    }
+}
+
 /// Some clients send a boolean as text.
 fn flag(value: &Value) -> bool {
     value.as_bool().unwrap_or_else(|| value.as_str() == Some("true"))
+}
+
+/// A number, or one sent as text.
+fn number(args: &Value, name: &str) -> Result<Option<f64>> {
+    match &args[name] {
+        Value::Null => Ok(None),
+        Value::String(text) if text.trim().is_empty() => Ok(None),
+        value => {
+            let number = value.as_f64().or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()));
+            number.map(Some).ok_or_else(|| Failure::invalid(format!("nothing ran: {name} must be a number")))
+        }
+    }
 }
 
 /// Wait until the vault is open.
@@ -257,15 +291,19 @@ async fn hosts(core: &Core, call: &Call) -> Result<String> {
 
 async fn run(core: &Arc<Core>, args: &Value, call: Call) -> Result<String> {
     const TOOL: &str = "ssh_run";
+    known_args(TOOL, args)?;
     let (alias, command) = (text_arg(args, "host")?, text_arg(args, "command")?);
     let background = flag(&args["background"]);
     let session = match args["session"].as_str().map(str::trim) {
-        _ if background => None,
         Some("true") => Some("main"),
         Some("" | "false") => None,
         None if flag(&args["session"]) => Some("main"),
         name => name,
     };
+    if background && session.is_some() {
+        return Err(Failure::invalid("nothing ran: background starts a shell of its own, without the session's directory and variables; leave session out and cd inside the command"));
+    }
+    let expected_ms = number(args, "expectedMs")?;
     unlocked(core, &call, TOOL, alias, command).await?;
     find(core, alias)?;
     let activity = core.activity.start(&call.client, alias, TOOL, command);
@@ -301,7 +339,7 @@ async fn run(core: &Arc<Core>, args: &Value, call: Call) -> Result<String> {
     let result = if background {
         start_background(&connection, command, &call).await
     } else {
-        run_now(core, &connection, command, session, args["expectedMs"].as_f64(), &call, activity).await
+        run_now(core, &connection, command, session, expected_ms, &call, activity).await
     };
     asked.done();
     match result {
@@ -454,6 +492,7 @@ async fn run_now(
 
 async fn transfer(core: &Core, args: &Value, call: Call) -> Result<String> {
     const TOOL: &str = "ssh_transfer";
+    known_args(TOOL, args)?;
     let direction = match args["direction"].as_str() {
         Some("upload") => Direction::Upload,
         Some("download") => Direction::Download,
@@ -470,9 +509,12 @@ async fn transfer(core: &Core, args: &Value, call: Call) -> Result<String> {
     let activity = core.activity.start(&call.client, alias, TOOL, &format!("{verb} {}", text.replace('\n', " ")));
     let mut asked = scopeguard(core, activity);
     let operation = Operation { tool: TOOL, alias, text, note: verb.into() };
-    let guard = |_: &Arc<Connection>| match policy::protected_write_path(remote).filter(|_| direction == Direction::Upload) {
-        Some(denial) => Err(Failure::new(Code::PolicyDenied, policy::format_path_denial(&denial, remote))),
-        None => Ok(()),
+    let guard = |connection: &Arc<Connection>| {
+        let home = policy::home_for(&connection.target.user);
+        match policy::protected_write_path(remote, &home).filter(|_| direction == Direction::Upload) {
+            Some(denial) => Err(Failure::new(Code::PolicyDenied, policy::format_path_denial(&denial, remote))),
+            None => Ok(()),
+        }
     };
     let (connection, remark) = match allowed(core, &call, &operation, guard).await {
         Ok(allowed) => allowed,
@@ -482,7 +524,7 @@ async fn transfer(core: &Core, args: &Value, call: Call) -> Result<String> {
         }
     };
     core.activity.running(activity);
-    let request = Transfer { direction, local, remote: remote.into(), create_dirs: true, timeout: TRANSFER_TIMEOUT, cancel: call.cancel.clone() };
+    let request = Transfer { direction, local, remote: transfer::from_home(remote), create_dirs: true, timeout: TRANSFER_TIMEOUT, cancel: call.cancel.clone() };
     let moved = transfer::run(&connection, request).await;
     asked.done();
     match moved {
