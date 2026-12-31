@@ -37,3 +37,26 @@ jobs:
           version: v0.11.1
       - run: nsh check
       - run: nsh test
+
+  package:
+    name: 试打包，为发版备好缓存
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
+        with:
+          version: v0.11.1
+      - id: prepare
+        uses: ./.github/actions/prepare
+      - run: nsh package --target windows
+      # Only one that was built anew. The paths are the ones the action restores.
+      - if: steps.prepare.outputs.runner != format('runner-{0}', hashFiles('.nsh/rust/.built/*.json'))
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .nsh/rust/.built
+            target/runner/nsh-app--windows-app.exe
+          key: runner-${{ hashFiles('.nsh/rust/.built/*.json') }}

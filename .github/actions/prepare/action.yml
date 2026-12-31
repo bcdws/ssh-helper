@@ -1,0 +1,37 @@
+# What a package needs, on Windows: bin/ssh-core.exe, and NSH's runner as it was built last.
+# Only `main` saves caches. A tag sees those of `main` and its own, never another tag's or a pull request's.
+name: 准备打包
+description: 编译核心，取回上次编译好的 NSH 运行程序
+
+outputs:
+  runner:
+    description: The key of the runner's cache that was restored; empty without one
+    value: ${{ steps.runner.outputs.cache-matched-key }}
+
+runs:
+  using: composite
+  steps:
+    # The dependencies only: ssh-core itself is compiled each time.
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: core
+        shared-key: package
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+    - name: 编译核心
+      shell: pwsh
+      working-directory: core
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        rustup target add x86_64-pc-windows-msvc
+        cargo build --release --locked --target x86_64-pc-windows-msvc
+        New-Item -ItemType Directory -Force ../bin | Out-Null
+        Copy-Item target/x86_64-pc-windows-msvc/release/ssh-core.exe ../bin/
+    # NSH builds it anew when it does not fit any more: another NSH, Rust or set of features.
+    - id: runner
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          .nsh/rust/.built
+          target/runner/nsh-app--windows-app.exe
+        key: runner-
+        restore-keys: runner-

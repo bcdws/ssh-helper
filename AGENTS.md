@@ -14,7 +14,7 @@ nsh.json  App.tsx  src/   界面：NSH（Native Shell）TSX，只负责显示和
   src/test/              界面测试用的假核心
 bin/                     ssh-core.exe，不进 git，打包前从编译结果复制过来
 scripts/release.ps1       打包、签名，结果在 dist/
-.github/workflows/       ci.yml 测试；release.yml 推送 v* 标签时发版
+.github/workflows/       ci.yml 测试；release.yml 推送 v* 标签时发版；actions/prepare 两边共用的编译和缓存
 core/                     后台核心 ssh-core.exe：Rust，SSH 连接池、保险库、审批、护栏、HTTP MCP
 ```
 
@@ -48,6 +48,7 @@ core/                     后台核心 ssh-core.exe：Rust，SSH 连接池、保
 1. 改 `nsh.json` 的 `version` 和 `build`、`core/Cargo.toml` 的 `version`（跑一次 cargo 让 `Cargo.lock` 跟上），在 `CHANGELOG.md` 顶部加这个版本的一节。
 2. 提交到 `main`，再推送标签：`git tag v0.3.0 && git push origin v0.3.0`。CI 会先测试，再编译、打包、签名、发布。标签和版本不一致就失败。
 
+- `main` 上的 CI 每次都试打包一遍，存下核心的依赖和 NSH 的运行程序；发版只读这份缓存。换了 NSH 或 Rust 版本后，先推 `main`，等它的 CI 跑完再推标签，否则发版要从头编译（约 10 分钟）。
 - 签名私钥放在仓库的 Actions secret `UPDATE_KEY` 里，对应的公钥是 `nsh.json` 的 `updater.publicKey`。私钥不进仓库，要另外备份：丢了的话，已安装的应用收不到更新，只能手动重装。
 - 应用匿名下载，所以放 Release 的仓库必须公开。
 - 本地试打包：`pwsh scripts/release.ps1 -Tag v<版本> -Key <私钥文件>`。
