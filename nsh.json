@@ -1,8 +1,8 @@
 {
   "name": "SSH Helper",
   "id": "app.sshhelper.desktop",
-  "version": "0.4.0",
-  "build": 4,
+  "version": "0.5.0",
+  "build": 5,
   "nsh": ">=0.11.1",
   "icon": "icon.svg",
   "theme": "theme.json",
