@@ -31,6 +31,8 @@ pub struct Found {
     pub user: String,
     pub identity: Option<PathBuf>,
     pub jump: Option<String>,
+    /// Reached through a `ProxyCommand`, which this program does not run.
+    pub proxy: bool,
     /// A git server: it takes the key, but gives no shell.
     pub site: bool,
 }
@@ -168,9 +170,12 @@ pub fn scan(home: &Home) -> Vec<Found> {
         .into_iter()
         .map(|alias| {
             // The first value given wins, as in OpenSSH.
-            let option = |name: &str| {
-                blocks.iter().filter(|block| matches(&block.patterns, alias)).flat_map(|block| &block.options).find(|(option, _)| option == name).map(|(_, value)| value.clone())
+            let first = |names: &[&str]| {
+                blocks.iter().filter(|block| matches(&block.patterns, alias)).flat_map(|block| &block.options).find(|(option, _)| names.contains(&option.as_str())).cloned()
             };
+            let option = |name: &str| first(&[name]).map(|(_, value)| value);
+            // Of these two only the one that comes first counts.
+            let route = |name: &str| first(&["proxyjump", "proxycommand"]).filter(|(option, value)| option == name && !value.eq_ignore_ascii_case("none")).map(|(_, value)| value);
             let host = option("hostname").map_or(alias.clone(), |host| host.replace("%h", alias));
             let user = option("user").unwrap_or_else(|| home.user.clone());
             let site = FORGES.contains(&host.to_lowercase().as_str()) || user == "git";
@@ -185,7 +190,8 @@ pub fn scan(home: &Home) -> Vec<Found> {
                 port: option("port").and_then(|port| port.parse().ok()).unwrap_or(22),
                 user,
                 identity,
-                jump: option("proxyjump").filter(|jump| jump != "none"),
+                jump: route("proxyjump"),
+                proxy: route("proxycommand").is_some(),
                 site,
             }
         })
@@ -285,6 +291,22 @@ mod tests {
         assert_eq!((web.host.as_str(), web.port, web.user.as_str(), web.jump.as_deref()), ("192.0.2.1", 2200, "deploy", Some("bastion")));
         assert_eq!(web.identity, Some(dir.path().join("keys/my key")));
         assert_eq!((found[3].user.as_str(), found[3].port, found[3].identity.clone()), ("root", 22, Some(ssh.join("id_rsa"))));
+    }
+
+    #[test]
+    fn only_the_first_proxy_option_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".ssh")).unwrap();
+        std::fs::write(
+            dir.path().join(".ssh/config"),
+            "Host tunnel\n ProxyCommand cloudflared access ssh --hostname %h\nHost jump\n ProxyJump gate\nHost off\n ProxyCommand none\n\
+             Host direct\n ProxyJump none\nHost *\n ProxyCommand nc %h %p\n ProxyJump other\n",
+        )
+        .unwrap();
+        let home = Home { source: "t".into(), dir: dir.path().into(), root: None, distro: None, user: "me".into() };
+        let found: Vec<_> = scan(&home).into_iter().map(|host| (host.alias, host.jump, host.proxy)).collect();
+        let expected = [("tunnel", None, true), ("jump", Some("gate"), false), ("off", None, false), ("direct", None, false)];
+        assert_eq!(found, expected.map(|(alias, jump, proxy)| (alias.to_string(), jump.map(str::to_string), proxy)));
     }
 
     #[test]

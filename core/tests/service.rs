@@ -627,6 +627,28 @@ async fn a_renamed_host_is_still_known_in_the_ssh_config() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn importing_says_which_hosts_need_a_proxy_command() {
+    let app = App::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".ssh")).unwrap();
+    let host = |alias: &str, last: u8, more: &str| format!("Host {alias}\n HostName 192.0.2.{last}\n User me\n{more}");
+    let proxy = " ProxyCommand cloudflared access ssh --hostname %h\n";
+    let config = [host("one", 1, proxy), host("plain", 2, ""), host("two", 3, proxy), format!("Host github.com\n User git\n{proxy}")].concat();
+    std::fs::write(dir.path().join(".ssh/config"), config).unwrap();
+    *app.service.homes.lock().unwrap() = Some(vec![Home { source: "here".into(), dir: dir.path().into(), root: None, distro: None, user: "me".into() }]);
+
+    let found = app.ui("import.scan", json!({})).await;
+    assert_eq!(found.as_array().unwrap().iter().map(|line| line["proxy"].as_bool().unwrap()).collect::<Vec<_>>(), [true, false, true, true]);
+    let done = app.ui("import.apply", json!({ "items": [0, 1, 2] })).await;
+    let warnings = done["warnings"].as_array().unwrap();
+    assert_eq!((&done["added"], warnings.len()), (&json!(3), 1), "{done}");
+    assert!(warnings[0].as_str().unwrap().starts_with("one、two：不支持配置里的 ProxyCommand"), "{done}");
+    // Skipped the second time, so there is nothing to set up.
+    let again = app.ui("import.apply", json!({ "items": [0] })).await;
+    assert_eq!(again["warnings"], json!(["one：别名已存在，已跳过"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn renames_a_key_and_nothing_else_of_it() {
     let app = App::new().await;
     let id = app.ui("key.generate", json!({ "name": "old" })).await["id"].clone();

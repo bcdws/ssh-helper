@@ -763,7 +763,7 @@ impl Service {
                 };
                 json!({
                     "index": index, "source": joined(line.iter().map(|found| &found.source)), "alias": joined(line.iter().map(|found| &found.alias)),
-                    "host": first.host, "port": first.port, "user": first.user, "jump": first.jump, "site": first.site, "exists": exists, "savedAs": renamed,
+                    "host": first.host, "port": first.port, "user": first.user, "jump": first.jump, "proxy": first.proxy, "site": first.site, "exists": exists, "savedAs": renamed,
                 })
             })
             .collect();
@@ -802,6 +802,7 @@ impl Service {
         let (mut added, mut added_keys) = (0, 0);
         self.core.vault.edit(|contents| {
             let mut jumps = Vec::new();
+            let mut proxied = Vec::new();
             // Two names chosen together for one machine are both wanted.
             let before = contents.hosts.clone();
             for (found, key) in hosts {
@@ -831,6 +832,9 @@ impl Service {
                 if found.jump.is_some() {
                     jumps.push((id.clone(), found.clone()));
                 }
+                if found.proxy {
+                    proxied.push(found.alias.clone());
+                }
                 contents.hosts.push(Host {
                     id,
                     alias: found.alias,
@@ -856,6 +860,9 @@ impl Service {
                     }
                     None => warnings.push(format!("{}：跳板机 {} 没有导入，请手动选择", found.alias, found.jump.unwrap_or_default())),
                 }
+            }
+            if !proxied.is_empty() {
+                warnings.push(format!("{}：不支持配置里的 ProxyCommand，现在会直接连接原地址。请编辑主机，改成本机转发的地址和端口，或选择跳板机", proxied.join("、")));
             }
         })?;
         Ok(json!({ "added": added, "keys": added_keys, "warnings": warnings }))
