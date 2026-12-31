@@ -2,7 +2,7 @@ import { Text, View } from "nsh";
 import { Select as Base } from "nsh/base";
 import { Icon } from "./Icon";
 import { Labeled } from "./Field";
-import { field, fieldBorder, focusRing, popup, popupEnding, popupItem, popupStarting } from "./tokens";
+import { field, focusRing, popup, popupEnding, popupItem, popupStarting } from "./tokens";
 
 export interface Option {
   value: string;
@@ -44,7 +44,7 @@ export function Select(props: {
       )}
       trigger={
         <View
-          class={`${field} ${fieldBorder(!!props.error)} flex-row items-center justify-between gap-2 transition-colors duration-[120ms] hover:bg-accent active:bg-accent-active ${focusRing}`}
+          class={`${field} ${props.error ? "border-destructive" : "border-control"} bg-secondary shadow-xs flex-row items-center justify-between gap-2 transition-colors duration-[120ms] hover:bg-accent active:bg-accent-active ${focusRing}`}
         >
           <Text class={`flex-1 truncate text-sm ${chosen() ? "text-foreground" : "text-muted-foreground"}`}>
             {chosen() ?? props.placeholder ?? "请选择"}

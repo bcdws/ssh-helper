@@ -1,24 +1,24 @@
-import { signal, View } from "nsh";
+import { signal } from "nsh";
 import { Application } from "nsh/desktop";
-import { call, codeOf, pinDigits, reason, server, settings } from "../core/store";
+import { call, codeOf, pinWorks, reason, server, settings } from "../core/store";
 import { span } from "../core/text";
 import { check, checksItself, setChecksItself, update, updater, updateShown } from "../core/updates";
 import type { ApprovalMode } from "../core/types";
-import { Button, Card, Dialog, Field, notify, Page, Row, Section, Select, Switch } from "../ui";
+import { Button, Card, Choice, Dialog, Field, notify, Page, Row, Section, Select, Switch } from "../ui";
 import { action } from "../ui/action";
 import { BackupSection } from "./Backup";
 import { PinRow } from "./Pin";
 import { createProof, ProofField } from "./Proof";
 
-const approvals = (): { value: ApprovalMode; title: string }[] => [
-  { value: "ask", title: "询问" },
-  { value: "password", title: pinDigits() ? "询问并输入 PIN" : "询问并输入主密码" },
+const approvals = (): { value: ApprovalMode; title: string; tag?: string }[] => [
+  { value: "ask", title: "询问", tag: "推荐" },
+  { value: "password", title: pinWorks() ? "询问并输入 PIN" : "询问并输入主密码" },
   { value: "off", title: "不询问" },
 ];
 const approvalHelp = (mode: ApprovalMode, minutes: number) =>
   ({
     ask: `弹窗问你，可以只允许这次，或 ${span(minutes)}内都允许`,
-    password: `同样弹窗问你，但要输入${pinDigits() ? " PIN 或" : ""}主密码才能允许`,
+    password: `同样弹窗问你，但要输入${pinWorks() ? " PIN 或" : ""}主密码才能允许`,
     off: "AI 可以直接操作所有没隐藏的主机，只有护栏会拦",
   })[mode];
 const grantHelp = (minutes: number) => `弹窗里选“${span(minutes)}内都允许”后，同一个 AI 会话在同一台主机上不再问`;
@@ -159,12 +159,16 @@ export function Settings() {
   return (
     <>
       <Page title="设置">
-        <Section title="安全">
-          <Card>
-            <Row title="AI 操作前" help={approvalHelp(mode(), minutes())}>
-              <Select bare class="w-44" label="AI 操作前" options={approvals()} value={mode()} onChange={(value) => save({ approval: value as ApprovalMode })} />
-            </Row>
-            <If when={mode() !== "off"}>
+        <Section title="AI 操作前">
+          <Choice
+            bare
+            label="AI 操作前"
+            options={approvals().map((option) => ({ ...option, detail: approvalHelp(option.value, minutes()) }))}
+            value={mode()}
+            onChange={(approval) => void (approval !== mode() && save({ approval }))}
+          />
+          <If when={mode() !== "off"}>
+            <Card>
               <Row title="不再询问的时长" help={`${grantHelp(minutes())}，锁定后作废`}>
                 <Select
                   bare
@@ -175,7 +179,11 @@ export function Settings() {
                   onChange={(value) => save({ grantMinutes: Number(value) })}
                 />
               </Row>
-            </If>
+            </Card>
+          </If>
+        </Section>
+        <Section title="锁定与解锁">
+          <Card>
             <Row title="自动锁定" help="没有操作多久之后锁定。锁定会断开所有连接">
               <Select bare class="w-44" label="自动锁定" options={LOCK} value={String(settings()?.autoLockMinutes ?? 0)} onChange={autoLock.start} />
             </Row>

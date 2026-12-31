@@ -78,7 +78,7 @@ export function Clients() {
             <Text class="font-mono text-xs text-muted-foreground select-text">{url()}</Text>
             <CopyButton label="复制地址" text={url} />
           </Row>
-          <Row title={connected().length ? "已连接的客户端" : "还没有客户端连接"} help={connected().length ? undefined : "把下面的配置加到 AI 客户端"}>
+          <Row title={connected().length ? "已连接的客户端" : "还没有客户端连接"} help={connected().length ? undefined : "把下面的配置加到 AI 客户端，它第一次使用时会出现在这里"}>
             <View class="shrink flex-row flex-wrap justify-end gap-x-4 gap-y-1">
               <Each of={connected()}>
                 {(name) => (
@@ -92,11 +92,19 @@ export function Clients() {
           </Row>
         </Card>
       </Section>
-      <Section title="添加到客户端" help="复制的内容里带有访问令牌，不要发给别人">
+      <Section
+        title="连接一个客户端"
+        help="复制的内容里带有访问令牌，不要发给别人。怀疑泄露了就更换它"
+        action={
+          <Button size="sm" onPress={reset.start} loading={reset.busy()}>
+            更换令牌…
+          </Button>
+        }
+      >
         <View class="gap-3">
           <Segments label="客户端" options={KINDS} value={kind()} onChange={kind.set} />
           <Text class="text-sm text-muted-foreground">{WHERE[kind()]}</Text>
-          <Code copy={async () => config(kind(), url(), await token())} label="复制配置">
+          <Code command={kind() === "claude"} copy={async () => config(kind(), url(), await token())} label="复制配置">
             {config(kind(), url(), "••••••••")}
           </Code>
           <If when={kind() === "http"}>
@@ -118,13 +126,6 @@ export function Clients() {
           </Each>
         </Card>
       </Section>
-      <Card>
-        <Row title="访问令牌" help="怀疑泄露时更换">
-          <Button size="sm" onPress={reset.start} loading={reset.busy()}>
-            更换…
-          </Button>
-        </Row>
-      </Card>
     </Page>
   );
 }

@@ -1,9 +1,9 @@
-// The whole window while the vault is not open: first setup, unlock, or what went wrong.
+// The small window while the vault is not open: first setup, unlock, or what went wrong.
 import type { JSX } from "nsh";
 import { signal, Text, View } from "nsh";
 import { TitleBar } from "nsh/base";
 import { call, coreFault, coreState, reason, restart, vault } from "../core/store";
-import { Button, Field, Icon, SchemeButton, Spinner } from "../ui";
+import { Brand, Button, Field, SchemeButton, Spinner } from "../ui";
 import { action } from "../ui/action";
 import { installing } from "../core/updates";
 import { Restore } from "./Backup";
@@ -11,11 +11,11 @@ import { createProof, ProofField } from "./Proof";
 
 function Panel(props: { title: string; help: string; children: JSX.Element }) {
   return (
-    <View class="w-80 gap-5">
-      <View class="gap-3">
-        <Icon name="lock" tone="primary" size="lg" />
+    <View class="gap-6 px-8 pt-1 pb-8">
+      <View class="gap-4">
+        <Brand size="lg" />
         <View class="gap-1">
-          <Text role="header" class="text-lg font-semibold text-foreground">
+          <Text role="header" class="text-xl font-semibold text-foreground">
             {props.title}
           </Text>
           <Text class="text-sm text-muted-foreground">{props.help}</Text>
@@ -37,7 +37,7 @@ export function UnlockForm(props: { autoFocus?: boolean }) {
   }, proof.refuse);
   return (
     <View class="gap-4">
-      <ProofField proof={proof} autoFocus={props.autoFocus} onSubmit={unlock.start} eager />
+      <ProofField proof={proof} autoFocus={props.autoFocus} onSubmit={unlock.start} />
       <Button variant="primary" onPress={unlock.start} loading={unlock.busy()}>
         解锁
       </Button>
@@ -45,19 +45,15 @@ export function UnlockForm(props: { autoFocus?: boolean }) {
   );
 }
 
-function RestoreButton() {
-  const open = signal(false);
+function RestoreButton(props: { onPress: () => void }) {
   return (
-    <>
-      <Button variant="ghost" onPress={() => open.set(true)}>
-        从备份恢复…
-      </Button>
-      {open() ? <Restore onClose={() => open.set(false)} /> : null}
-    </>
+    <Button variant="ghost" onPress={props.onPress}>
+      从备份恢复…
+    </Button>
   );
 }
 
-function Setup() {
+function Setup(props: { onRestore: () => void }) {
   const password = signal("");
   const again = signal("");
   const tried = signal(false);
@@ -76,47 +72,60 @@ function Setup() {
         <Button variant="primary" onPress={create.start} loading={create.busy()}>
           开始使用
         </Button>
-        <RestoreButton />
+        <RestoreButton onPress={props.onRestore} />
       </View>
     </Panel>
   );
 }
 
+/** What the window says; as tall as that needs. */
 export function Gate() {
+  const restoring = signal(false);
+  const restore = () => restoring.set(true);
   return (
-    <View class="flex-1 bg-background">
-      <TitleBar class="h-12" />
-      <View class="flex-1 items-center justify-center pb-12">
-        <If when={installing()}>
-          <Panel title="正在更新" help="完成后会自动重新打开。">
+    <View class="bg-background">
+      <TitleBar class="h-12">
+        <View class="flex-1 flex-row justify-end">
+          <SchemeButton />
+        </View>
+      </TitleBar>
+      <If when={installing()}>
+        <Panel title="正在更新" help="完成后会自动重新打开。">
+          <Spinner />
+        </Panel>
+      </If>
+      <If when={!installing() && coreFault()}>
+        <Panel title="后台没有运行" help={coreFault() ?? ""}>
+          <Button variant="primary" onPress={restart}>重新启动</Button>
+        </Panel>
+      </If>
+      <If when={!installing() && !coreFault()}>
+        <If when={coreState()} else={
+          <View class="h-48 items-center justify-center pb-12">
             <Spinner />
-          </Panel>
-        </If>
-        <If when={!installing() && !coreFault()} else={
-          <Panel title="后台没有运行" help={coreFault() ?? ""}>
-            <Button variant="primary" onPress={restart}>重新启动</Button>
-          </Panel>
+          </View>
         }>
-          <If when={coreState()} else={<Spinner />}>
-            <If when={vault() === "missing"}>
-              <Setup />
-            </If>
-            <If when={vault() === "locked"}>
-              <Panel title="已锁定" help="解锁后，AI 客户端才能使用这里的主机。">
-                <UnlockForm autoFocus />
-              </Panel>
-            </If>
-            <If when={vault() === "corrupt"}>
-              <Panel title="保险库无法读取" help="文件已损坏，或者由更新的版本创建。它在 %LOCALAPPDATA%\SSH Helper\vault.json。">
-                <RestoreButton />
-              </Panel>
-            </If>
+          <If when={restoring() && vault() !== "locked"} else={
+            <>
+              <If when={vault() === "missing"}>
+                <Setup onRestore={restore} />
+              </If>
+              <If when={vault() === "locked"}>
+                <Panel title="已锁定" help="解锁后，AI 客户端才能使用这里的主机。">
+                  <UnlockForm autoFocus />
+                </Panel>
+              </If>
+              <If when={vault() === "corrupt"}>
+                <Panel title="保险库无法读取" help="文件已损坏，或者由更新的版本创建。它在 %LOCALAPPDATA%\SSH Helper\vault.json。">
+                  <RestoreButton onPress={restore} />
+                </Panel>
+              </If>
+            </>
+          }>
+            <Restore filling onClose={() => restoring.set(false)} />
           </If>
         </If>
-      </View>
-      <View class="absolute bottom-0 left-0 p-3">
-        <SchemeButton />
-      </View>
+      </If>
     </View>
   );
 }

@@ -8,7 +8,7 @@ import { action } from "../ui/action";
 /** Both keys as they are copied: one per line. */
 const both = (first: string, second: string) => `${first.trim()}\n${second.trim()}`;
 
-export function Restore(props: { onClose: () => void }) {
+export function Restore(props: { onClose: () => void; filling?: boolean }) {
   const path = signal<string | null>(null);
   // Backups made before 0.3 open with the master password they were made with.
   const old = signal(false);
@@ -57,6 +57,7 @@ export function Restore(props: { onClose: () => void }) {
   return (
     <Dialog
       onClose={props.onClose}
+      filling={props.filling}
       title="从备份恢复"
       description="恢复主机、密钥和安全设置。主密码和 PIN 也变成备份里的，以后用它们解锁。"
       action="恢复"

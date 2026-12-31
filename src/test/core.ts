@@ -13,7 +13,7 @@ const HOST: Host = {
 };
 const KEY: Key = {
   id: "k1", name: "deploy", type: "ssh-ed25519", fingerprint: "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8",
-  publicKey: "ssh-ed25519 AAAA deploy", createdAt: 0, usedBy: ["web-1", "db-1"], file: null, sites: [],
+  publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEfixtureOnlyNotARealKey0000000000000000000 deploy", createdAt: 1_760_000_000, usedBy: ["web-1", "db-1"], file: null, sites: [],
 };
 const ask = (id: number, more: Partial<Approval> = {}): Approval => ({
   id, at: 0, waiting: true, kind: "operation", client: "claude-code", alias: "web-1", tool: "ssh_run",
@@ -113,8 +113,10 @@ export function fakeCore(initial: Partial<CoreState>): Connect {
         case "host.save": {
           const { password, ...rest } = params;
           if (state.hosts.some((one) => one.alias === rest.alias && one.id !== rest.id)) fail("alias_taken", "已经有同名的主机");
-          if (rest.id) return host(rest.id, { ...rest, hasPassword: !!password });
-          return change({ hosts: [...state.hosts, { ...HOST, ...rest, id: String(++next), hasPassword: !!password, state: "idle", running: 0 }] });
+          if (rest.id) return (host(rest.id, { ...rest, hasPassword: !!password }), { id: rest.id });
+          const id = String(++next);
+          change({ hosts: [...state.hosts, { ...HOST, ...rest, id, hasPassword: !!password, state: "idle", running: 0 }] });
+          return { id };
         }
         case "host.delete":
           return change({ hosts: state.hosts.filter((one) => one.id !== params.id) });
@@ -129,17 +131,19 @@ export function fakeCore(initial: Partial<CoreState>): Connect {
           return host(params.id, { state: "idle", error: null, offered: null, hostKey: params.fingerprint });
         case "key.import":
           if (!params.passphrase) fail("key_needs_passphrase", "这个私钥有口令，请输入");
-          return change({ keys: [...state.keys, { ...KEY, id: String(++next), name: params.name, usedBy: [] }] });
+          change({ keys: [...state.keys, { ...KEY, id: String(++next), name: params.name, usedBy: [] }] });
+          return { id: String(next) };
         case "key.generate":
-          return change({ keys: [...state.keys, { ...KEY, id: String(++next), name: params.name, type: params.kind, usedBy: [] }] });
+          change({ keys: [...state.keys, { ...KEY, id: String(++next), name: params.name, type: params.kind, usedBy: [] }] });
+          return { id: String(next) };
         case "import.scan":
           return [
-            { index: 0, source: "Windows", alias: "web-1", host: "192.0.2.10", port: 22, user: "deploy", jump: null, site: false, exists: true, savedAs: null },
-            { index: 1, source: "Windows", alias: "staging", host: "192.0.2.30", port: 22, user: "deploy", jump: null, site: false, exists: false, savedAs: null },
-            { index: 2, source: "WSL Ubuntu", alias: "lab", host: "192.0.2.40", port: 2200, user: "root", jump: "staging", site: false, exists: false, savedAs: null },
-            { index: 3, source: "Windows、WSL Ubuntu", alias: "github.com", host: "github.com", port: 22, user: "git", jump: null, site: true, exists: false, savedAs: null },
-            { index: 4, source: "WSL Ubuntu", alias: "gitlab.com", host: "gitlab.com", port: 22, user: "git", jump: null, site: true, exists: true, savedAs: null },
-            { index: 5, source: "Windows", alias: "old-db", host: "192.0.2.21", port: 2222, user: "deploy", jump: "bastion", site: false, exists: true, savedAs: "db-1" },
+            { index: 0, source: "Windows", alias: "web-1", host: "192.0.2.10", port: 22, user: "deploy", jump: null, proxy: false, site: false, exists: true, savedAs: null },
+            { index: 1, source: "Windows", alias: "staging", host: "192.0.2.30", port: 22, user: "deploy", jump: null, proxy: true, site: false, exists: false, savedAs: null },
+            { index: 2, source: "WSL Ubuntu", alias: "lab", host: "192.0.2.40", port: 2200, user: "root", jump: "staging", proxy: false, site: false, exists: false, savedAs: null },
+            { index: 3, source: "Windows、WSL Ubuntu", alias: "github.com", host: "github.com", port: 22, user: "git", jump: null, proxy: false, site: true, exists: false, savedAs: null },
+            { index: 4, source: "WSL Ubuntu", alias: "gitlab.com", host: "gitlab.com", port: 22, user: "git", jump: null, proxy: false, site: true, exists: true, savedAs: null },
+            { index: 5, source: "Windows", alias: "old-db", host: "192.0.2.21", port: 2222, user: "deploy", jump: "bastion", proxy: false, site: false, exists: true, savedAs: "db-1" },
           ];
         case "import.apply":
           return { added: params.items.filter((index: number) => index < 3).length, keys: params.items.filter((index: number) => index === 3).length, warnings: [] };

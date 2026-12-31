@@ -34,6 +34,7 @@ export interface Key {
   type: string;
   fingerprint: string;
   publicKey: string;
+  /** Unix seconds. */
   createdAt: number;
   /** Aliases of the hosts using it. */
   usedBy: string[];
@@ -117,6 +118,8 @@ export interface Found {
   port: number;
   user: string;
   jump: string | null;
+  /** Reached through a `ProxyCommand`, which is not supported. */
+  proxy: boolean;
   /** A git server: only its key is of use. */
   site: boolean;
   /** Nothing to import: that host, or that key for those sites, is saved. */

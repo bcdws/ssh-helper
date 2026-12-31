@@ -25,7 +25,8 @@ export const keys = () => state()?.keys ?? [];
 export const approvals = () => state()?.approvals ?? [];
 export const activity = () => state()?.activity ?? [];
 export const settings = () => state()?.settings ?? null;
-export const pinDigits = () => state()?.pinDigits ?? null;
+/** A PIN can be given in place of the master password. How long it is stays unsaid. */
+export const pinWorks = () => !!state()?.pinDigits;
 export const hasChip = () => state()?.chip ?? false;
 export const pinSet = () => state()?.pinSet ?? false;
 export const server = () => state()?.server ?? null;

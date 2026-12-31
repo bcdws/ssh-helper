@@ -46,6 +46,7 @@ export function Field(props: {
   /** Moves sideways once each time this changes: a refused password. */
   refused?: number;
   onSubmit?: () => void;
+  onBlur?: () => void;
   /** Layout only. */
   class?: string;
 }) {
@@ -61,6 +62,7 @@ export function Field(props: {
         value={props.value}
         onChange={({ value }) => props.onChange(value)}
         onSubmit={() => props.onSubmit?.()}
+        onBlur={() => props.onBlur?.()}
         submitBehavior={props.multiline ? "newline" : "submit"}
         placeholder={props.placeholder}
         masked={props.masked && !revealed()}
@@ -73,7 +75,7 @@ export function Field(props: {
         accessibilityLabel={props.label}
         accessibilityState={{ invalid: !!props.error }}
         accessibilityDescribedBy={line() ?? null}
-        class={`${field} ${fieldBorder(!!props.error)} placeholder:text-muted-foreground selection:bg-primary ${
+        class={`${field} ${fieldBorder(!!props.error)} bg-background placeholder:text-muted-foreground selection:bg-primary ${
           props.multiline ? "h-32 py-2" : ""
         } ${props.mono ? "font-mono" : ""} ${props.masked ? "pr-9" : ""}`}
       />

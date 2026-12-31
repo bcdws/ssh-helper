@@ -1,188 +1,164 @@
-import { signal, Text, View } from "nsh";
-import { files, fileName } from "../core/files";
-import { call, codeOf, keys, reason } from "../core/store";
-import type { Key, NewKeyKind } from "../core/types";
-import { Button, Card, Choice, confirm, CopyButton, Dialog, Empty, Field, IconButton, notify, Page } from "../ui";
+import { computed, signal, Text, View } from "nsh";
+import { call, hosts, keys } from "../core/store";
+import { day, keyKind } from "../core/text";
+import type { Key } from "../core/types";
+import { chosen, matching, searched, show } from "../core/view";
+import {
+  type Action, AddMenu, Button, Card, Code, confirm, CopyButton, Detail, Empty, Fact, keyLabel, Link, ListRow, MoreMenu, NoMatch, Pill, Rows,
+  Section, shortcut, Split, Tile, Value,
+} from "../ui";
 import { action } from "../ui/action";
 import { InstallKey } from "./InstallKey";
+import { GenerateKey, ImportKey, RenameKey } from "./KeyForms";
 
-/** The git server a file name speaks of. */
-const guess = (name: string) => ["github", "gitlab", "gitee"].filter((site) => name.toLowerCase().includes(site)).map((site) => `${site}.com`).join(" ");
+type Open = { form: "import" | "generate" } | { form: "rename" | "install"; item: Key };
 
-function ImportKey(props: { onClose: () => void }) {
-  const name = signal("");
-  const path = signal<string | null>(null);
-  const text = signal("");
-  const sites = signal("");
-  const passphrase = signal("");
-  const locked = signal(false);
-  const failure = signal<string | null>(null);
-  const pick = async () => {
-    const chosen = await files.open({ title: "选择私钥" });
-    if (!chosen) return;
-    path.set(chosen);
-    text.set("");
-    failure.set(null);
-    if (!name()) name.set(fileName(chosen));
-    if (!sites()) sites.set(guess(fileName(chosen)));
-  };
-  const save = action(async () => {
-    if (!path() && !text().trim()) return failure.set("请选择文件，或粘贴私钥内容");
-    failure.set(null);
-    await call("key.import", {
-      name: name().trim(),
-      path: path() ?? undefined,
-      text: path() ? undefined : text(),
-      passphrase: passphrase() || undefined,
-      sites: sites(),
-    });
-    props.onClose();
-  }, (error) => {
-    if (codeOf(error) === "key_needs_passphrase") locked.set(true);
-    failure.set(reason(error));
-  });
+const users = (key: Key) => [...key.usedBy, ...key.sites];
+
+function KeyDetail(props: { item: Key; actions: Action[]; onInstall: () => void }) {
   return (
-    <Dialog
-      onClose={props.onClose}
-      title="导入私钥"
-      description="支持 OpenSSH、PEM 和 PuTTY 格式。加密保存后不再显示。"
-      action="导入"
-      onAction={save.start}
-      busy={save.busy()}
-      error={failure()}
+    <Detail
+      title={props.item.name}
+      icon="key"
+      status={<Pill>{keyKind(props.item.type)}</Pill>}
+      under={<Text class="truncate text-sm text-muted-foreground">{`${day(props.item.createdAt * 1000)} 添加`}</Text>}
     >
-      <View class="flex-row items-center gap-3">
-        <Button onPress={pick}>选择文件…</Button>
-        <Text class="min-w-0 flex-1 truncate text-sm text-muted-foreground">{path() ?? "或者在下面粘贴"}</Text>
+      <View class="flex-row items-center gap-2">
+        <Button icon="install" onPress={props.onInstall}>
+          安装到本机…
+        </Button>
+        <MoreMenu label={`${props.item.name} 的更多操作`} actions={props.actions} />
       </View>
-      <If when={!path()}>
-        <Field label="私钥内容" multiline mono value={text()} onChange={text.set} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" />
-      </If>
-      <Field label="名称" value={name()} onChange={name.set} placeholder="可以留空" />
-      <Field label="用于网站" value={sites()} onChange={sites.set} placeholder="github.com" help="只有 GitHub 这类代码网站的密钥才需要填" />
-      <If when={locked()}>
-        <Field label="私钥口令" masked autoFocus value={passphrase()} onChange={passphrase.set} onSubmit={save.start} />
-      </If>
-    </Dialog>
-  );
-}
-
-const KINDS: { value: NewKeyKind; title: string; tag?: string; detail: string }[] = [
-  { value: "ed25519", title: "Ed25519", tag: "推荐", detail: "安全、登录快、公钥很短。OpenSSH 6.5（2014 年）以后的系统和 GitHub 都支持。" },
-  { value: "rsa4096", title: "RSA 4096", detail: "兼容性最好，老服务器、路由器和云平台都认。密钥长，生成要等几秒，登录稍慢。" },
-  { value: "ecdsa256", title: "ECDSA P-256", detail: "又短又快，适合只接受 NIST 曲线的合规环境。没有这种要求就选 Ed25519。" },
-  { value: "rsa2048", title: "RSA 2048", detail: "只给不接受更长 RSA 的老设备用。目前仍然安全，但余量最小。" },
-];
-
-function GenerateKey(props: { onClose: () => void }) {
-  const name = signal("");
-  const kind = signal<NewKeyKind>("ed25519");
-  const failure = signal<string | null>(null);
-  const create = action(async () => {
-    if (!name().trim()) return failure.set("请输入名称");
-    await call("key.generate", { name: name().trim(), kind: kind() });
-    props.onClose();
-    notify("ok", "已生成。把公钥加到服务器的 authorized_keys 后就能登录");
-  });
-  return (
-    <Dialog
-      onClose={props.onClose}
-      title="生成密钥"
-      description="私钥只保存在这里，公钥可以随时复制。"
-      action="生成"
-      onAction={create.start}
-      busy={create.busy()}
-    >
-      <Field label="名称" value={name()} onChange={name.set} error={failure()} autoFocus onSubmit={create.start} />
-      <Choice label="类型" options={KINDS} value={kind()} onChange={kind.set} />
-    </Dialog>
-  );
-}
-
-function RenameKey(props: { item: Key; onClose: () => void }) {
-  const { id } = props.item;
-  const name = signal(props.item.name);
-  const failure = signal<string | null>(null);
-  const rename = action(async () => {
-    if (!name().trim()) return failure.set("请输入名称");
-    const { onClose } = props;
-    await call("key.rename", { id, name: name().trim() });
-    onClose();
-  }, (error) => failure.set(reason(error)));
-  return (
-    <Dialog
-      onClose={props.onClose}
-      title="给密钥改名"
-      description="只改这里显示的名称，不影响登录，也不改本机的密钥文件名。"
-      action="保存"
-      onAction={rename.start}
-      busy={rename.busy()}
-    >
-      <Field label="名称" value={name()} onChange={name.set} error={failure()} autoFocus onSubmit={rename.start} />
-    </Dialog>
-  );
-}
-
-function KeyRow(props: { item: Key }) {
-  const used = () => props.item.usedBy;
-  const users = () => [...used(), ...props.item.sites];
-  const installing = signal(false);
-  const renaming = signal(false);
-  const remove = action(async () => {
-    const { id, name } = props.item;
-    const description = "私钥会从保险库里永久删除。本机 ~/.ssh 里的密钥文件和以前导出的备份不受影响。";
-    if (await confirm({ title: `删除密钥 ${name}？`, description, action: "删除" })) await call("key.delete", { id });
-  });
-  return (
-    <View class="flex-row items-center gap-3 border-t border-border px-4 py-3 first:border-t-0">
-      <View class="min-w-0 flex-1 gap-0.5">
-        <Text class="truncate text-sm font-medium text-foreground">{props.item.name}</Text>
-        <Text class="truncate font-mono text-xs text-muted-foreground">{`${props.item.type} ${props.item.fingerprint}`}</Text>
-        <Text class="truncate text-xs text-muted-foreground">{users().length ? `用于 ${users().join("、")}` : "没有主机使用"}</Text>
-      </View>
-      <CopyButton label="复制公钥" text={() => props.item.publicKey} />
-      <IconButton icon="install" label="安装到本机…" onPress={() => installing.set(true)} />
-      <IconButton icon="pencil" label={`给 ${props.item.name} 改名`} onPress={() => renaming.set(true)} />
-      <IconButton
-        icon="trash"
-        label={used().length ? "使用中，不能删除" : `删除 ${props.item.name}`}
-        disabled={used().length > 0}
-        onPress={remove.start}
-      />
-      {installing() ? <InstallKey item={props.item} onClose={() => installing.set(false)} /> : null}
-      {renaming() ? <RenameKey item={props.item} onClose={() => renaming.set(false)} /> : null}
-    </View>
+      <Section title="公钥" help="加到服务器的 ~/.ssh/authorized_keys，或代码网站的 SSH 密钥设置里。私钥不会显示">
+        <Code copy={() => props.item.publicKey} label="复制公钥">
+          {props.item.publicKey}
+        </Code>
+      </Section>
+      <Section title="用在哪里" help={props.item.usedBy.length ? "有主机在用时不能删除" : undefined}>
+        <Card>
+          <Fact label="主机">
+            <Each of={props.item.usedBy}>
+              {(alias) => <Link onPress={() => show("hosts", hosts().find((host) => host.alias === alias())?.id)}>{alias()}</Link>}
+            </Each>
+            <If when={!props.item.usedBy.length}>
+              <Value>没有主机使用</Value>
+            </If>
+          </Fact>
+          <If when={props.item.sites.length}>
+            <Fact label="代码网站">
+              <Value>{props.item.sites.join("、")}</Value>
+            </Fact>
+          </If>
+        </Card>
+      </Section>
+      <Section title="详情">
+        <Card>
+          <Fact label="指纹">
+            <Value mono>{props.item.fingerprint}</Value>
+            <CopyButton label="复制指纹" text={() => props.item.fingerprint} />
+          </Fact>
+        </Card>
+      </Section>
+    </Detail>
   );
 }
 
 export function Keys() {
-  const open = signal<"import" | "generate" | null>(null);
+  const open = signal<Open | null>(null);
   const close = () => open.set(null);
-  const actions = () => (
-    <>
-      <Button onPress={() => open.set("generate")}>生成…</Button>
-      <Button icon="plus" variant="primary" onPress={() => open.set("import")}>
-        导入…
-      </Button>
-    </>
-  );
+  const added = (id: string) => show("keys", id);
+  const bring = () => open.set({ form: "import" });
+  const make = () => open.set({ form: "generate" });
+  shortcut("mod+n", bring);
+  const found = computed(() => matching(keys(), searched.keys(), (key) => [key.name, keyKind(key.type), key.fingerprint, ...users(key)]));
+  const current = computed(() => found().find((key) => key.id === chosen.keys()) ?? found()[0]);
+  const remove = action(async ({ id, name }: Key) => {
+    const description = "私钥会从保险库里永久删除。本机 ~/.ssh 里的密钥文件和以前导出的备份不受影响。";
+    if (await confirm({ title: `删除密钥 ${name}？`, description, action: "删除" })) await call("key.delete", { id });
+  });
+  const actions = (item: Key): Action[] => [
+    { label: "改名…", icon: "pencil", onSelect: () => open.set({ form: "rename", item }) },
+    { label: "删除…", icon: "trash", onSelect: () => void remove.start(item), destructive: true, disabled: item.usedBy.length > 0 },
+  ];
+  const install = (item: Key) => open.set({ form: "install", item });
   return (
     <>
-      <Page title="密钥" detail={keys().length ? `${keys().length} 个` : undefined} actions={<If when={keys().length}>{actions()}</If>}>
-        <If when={keys().length} else={
-          <Empty icon="key" title="还没有密钥" help="导入已有的私钥，或生成一对新的。从 SSH 配置导入主机时，会一起带上用到的私钥。">
-            {actions()}
-          </Empty>
-        }>
-          <Card>
-            <Each of={keys()} key={(key) => key.id}>
-              {(key) => <KeyRow item={key()} />}
-            </Each>
-          </Card>
-        </If>
-      </Page>
-      {open() === "import" ? <ImportKey onClose={close} /> : null}
-      {open() === "generate" ? <GenerateKey onClose={close} /> : null}
+      <If
+        when={keys().length}
+        else={
+          <Detail title="密钥" bare>
+            <Empty icon="key" title="还没有密钥" help="导入已有的私钥，或生成一对新的。从 SSH 配置导入主机时，会一起带上用到的私钥。">
+              <Button icon="download" variant="primary" onPress={bring}>
+                导入私钥…
+              </Button>
+              <Button icon="plus" onPress={make}>
+                生成新密钥…
+              </Button>
+            </Empty>
+          </Detail>
+        }
+      >
+        <Split
+          title="密钥"
+          count={keys().length}
+          action={
+            <AddMenu
+              label="添加密钥"
+              actions={[
+                { label: "导入私钥…", icon: "download", keys: keyLabel("mod+n"), onSelect: bring },
+                { label: "生成新密钥…", icon: "plus", onSelect: make },
+              ]}
+            />
+          }
+          search={searched.keys()}
+          onSearch={searched.keys.set}
+          searchLabel="搜索密钥"
+          list={
+            <If when={found().length} else={<NoMatch />}>
+              <Rows label="密钥">
+                <Each of={found()} key={(key) => key.id}>
+                  {(key) => (
+                    <ListRow
+                      name={key().name}
+                      about={keyKind(key().type)}
+                      selected={current()?.id === key().id}
+                      onPress={() => chosen.keys.set(key().id)}
+                      actions={[{ label: "安装到本机…", icon: "install", onSelect: () => install(key()) }, ...actions(key())]}
+                    >
+                      <Tile icon="key" />
+                      <View class="min-w-0 flex-1 gap-0.5">
+                        <Text class="truncate text-sm font-medium text-foreground">{key().name}</Text>
+                        <Text class="truncate text-xs text-muted-foreground">
+                          {`${keyKind(key().type)} · ${users(key()).length ? `用于 ${users(key()).join("、")}` : "没有主机使用"}`}
+                        </Text>
+                      </View>
+                    </ListRow>
+                  )}
+                </Each>
+              </Rows>
+            </If>
+          }
+        >
+          <Each of={current() ? [current()!] : []} key={(key) => key.id}>
+            {(key) => <KeyDetail item={key()} actions={actions(key())} onInstall={() => install(key())} />}
+          </Each>
+        </Split>
+      </If>
+      {(() => {
+        const now = open();
+        switch (now?.form) {
+          case "import":
+            return <ImportKey onDone={added} onClose={close} />;
+          case "generate":
+            return <GenerateKey onDone={added} onClose={close} />;
+          case "rename":
+            return <RenameKey item={now.item} onClose={close} />;
+          case "install":
+            return <InstallKey item={now.item} onClose={close} />;
+          default:
+            return null;
+        }
+      })()}
     </>
   );
 }

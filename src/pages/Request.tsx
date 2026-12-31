@@ -1,8 +1,9 @@
-import { cleanup, createMotion, Scroll, signal, Text, View } from "nsh";
-import { approvals, call, codeOf, reason, settings } from "../core/store";
+// One request of the AI, with its answer: in the floating window, and under “活动”.
+import { cleanup, createMotion, signal, Text, View } from "nsh";
+import { call, codeOf, hosts, reason, settings } from "../core/store";
 import { span } from "../core/text";
 import type { Approval } from "../core/types";
-import { Button, Empty, Notice, Page } from "../ui";
+import { Button, Code, type IconName, Notice, Tile } from "../ui";
 import { action } from "../ui/action";
 import { UnlockForm } from "./Gate";
 import { createProof, ProofField } from "./Proof";
@@ -10,7 +11,9 @@ import { createProof, ProofField } from "./Proof";
 /** A second press meant for the request before must not answer this one. */
 const SETTLE = 600;
 
-const VERB: Record<string, string> = { ssh_run: "执行命令", ssh_transfer: "传输文件", ssh_hosts: "查看主机列表" };
+export const VERB: Record<string, string> = { ssh_run: "执行命令", ssh_transfer: "传输文件", ssh_hosts: "查看主机列表" };
+
+export const toolIcon = (tool: string): IconName => (tool === "ssh_transfer" ? "transfer" : "terminal");
 
 /** One request and its answer. Made anew for each request. */
 export function Request(props: { entry: Approval }) {
@@ -23,6 +26,7 @@ export function Request(props: { entry: Approval }) {
   const arriving = createMotion({ enter: { keyframes: { opacity: [0, 1], translateY: [8, 0] }, duration: 220, easing: "easeOut" } });
   const guarded = () => settings()?.approval === "password";
 
+  const host = () => hosts().find((one) => one.alias === props.entry.alias);
   const time = () => span(settings()?.grantMinutes ?? 10);
 
   const { busy, start: answer } = action(async (approve: boolean, remember?: boolean) => {
@@ -36,24 +40,33 @@ export function Request(props: { entry: Approval }) {
   });
 
   return (
-    <View class="min-h-0 shrink gap-3" style={arriving.style}>
-      <View class="gap-0.5">
-        <Text role="header" class="text-sm font-semibold text-foreground">
-          {kind === "unlock"
-            ? `${props.entry.client} 需要解锁才能继续`
-            : `${props.entry.client} 要在 ${props.entry.alias} 上${VERB[props.entry.tool] ?? props.entry.tool}`}
-        </Text>
-        <If when={props.entry.note}>
-          <Text class="text-xs text-muted-foreground">{props.entry.note}</Text>
-        </If>
-        <If when={!props.entry.waiting}>
-          <Text class="text-xs text-muted-foreground">对方已停止等待。允许后，它在 10 分钟内重试同样的操作会直接执行。</Text>
-        </If>
+    <View class="min-h-0 shrink gap-4" style={arriving.style}>
+      <View class="flex-row items-start gap-3.5">
+        <Tile icon={kind === "unlock" ? "lock" : toolIcon(props.entry.tool)} tone="warning" size="lg" />
+        <View class="min-w-0 flex-1 gap-1">
+          <Text role="header" class="text-base font-semibold text-foreground">
+            {kind === "unlock"
+              ? `${props.entry.client} 需要解锁才能继续`
+              : `${props.entry.client} 要在 ${props.entry.alias} 上${VERB[props.entry.tool] ?? props.entry.tool}`}
+          </Text>
+          <If when={kind === "operation" ? host() : undefined}>
+            {(there) => (
+              <Text class="text-xs text-muted-foreground">
+                <Text class="font-mono">{`${there().user}@${there().host}:${there().port}`}</Text>
+                {there().remark ? ` · ${there().remark}` : ""}
+              </Text>
+            )}
+          </If>
+          <If when={props.entry.note}>
+            <Text class="text-xs text-muted-foreground">{props.entry.note}</Text>
+          </If>
+          <If when={!props.entry.waiting}>
+            <Text class="text-xs text-muted-foreground">对方已停止等待。允许后，它在 10 分钟内重试同样的操作会直接执行。</Text>
+          </If>
+        </View>
       </View>
       <If when={props.entry.text}>
-        <Scroll class="max-h-60 min-h-0 shrink rounded-(--radius) border border-border bg-muted" contentClass="p-3">
-          <Text class="font-mono text-sm text-foreground select-text">{props.entry.text}</Text>
-        </Scroll>
+        <Code short command={props.entry.tool === "ssh_run"}>{props.entry.text}</Code>
       </If>
       <If when={props.entry.suspicious}>
         <Notice tone="warning">
@@ -77,10 +90,11 @@ export function Request(props: { entry: Approval }) {
         <If when={error()}>
           <Text class="text-xs text-destructive">{error()}</Text>
         </If>
-        <View class="flex-row justify-end gap-2">
+        <View class="flex-row items-center gap-2">
           <Button onPress={() => answer(false)} disabled={!settled()}>
             拒绝
           </Button>
+          <View class="flex-1" />
           <Button onPress={() => answer(true, true)} disabled={!settled()}>
             {`${time()}内都允许`}
           </Button>
@@ -88,25 +102,8 @@ export function Request(props: { entry: Approval }) {
             允许这次
           </Button>
         </View>
+        <Text class="text-end text-xs text-muted-foreground">{`“${time()}内都允许”只对这个会话在 ${props.entry.alias} 上有效`}</Text>
       </If>
     </View>
-  );
-}
-
-export function Approvals() {
-  return (
-    <Page title="审批" detail={approvals().length ? `${approvals().length} 个等待处理` : undefined}>
-      <If when={approvals().length} else={
-        <Empty icon="shield" title="没有等待处理的请求" help="AI 要执行命令或传文件时，会先弹窗问你，也会出现在这里。" />
-      }>
-        <Each of={approvals()} key={(entry) => entry.id}>
-          {(entry) => (
-            <View class="rounded-lg border border-border bg-card p-4">
-              <Request entry={entry()} />
-            </View>
-          )}
-        </Each>
-      </If>
-    </Page>
   );
 }

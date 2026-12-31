@@ -2,17 +2,17 @@ import { Text } from "nsh";
 import { Button as Base, Tooltip } from "nsh/base";
 import { Icon, type IconName, type Tone } from "./Icon";
 import { Spinner } from "./Spinner";
-import { focusRing, press } from "./tokens";
+import { focusRing, onTerminal, press, tooltip } from "./tokens";
 
 /** `primary`: what the page or dialog is for, one at a time. `secondary`: everything else.
  * `destructive`: confirms a deletion. `ghost`: a way out beside a stronger one. */
 type Variant = "primary" | "secondary" | "ghost" | "destructive";
 
 const SURFACE: Record<Variant, string> = {
-  primary: "bg-primary hover:bg-primary-hover active:bg-primary-active",
-  secondary: "border border-input bg-secondary hover:bg-accent active:bg-accent-active",
+  primary: "bg-primary shadow-xs hover:bg-primary-hover active:bg-primary-active",
+  secondary: "border border-control bg-secondary shadow-xs hover:bg-accent active:bg-accent-active",
   ghost: "hover:bg-accent active:bg-accent-active aria-expanded:bg-accent",
-  destructive: "bg-destructive hover:bg-destructive-hover active:bg-destructive-hover",
+  destructive: "bg-destructive shadow-xs hover:bg-destructive-hover active:bg-destructive-hover",
 };
 const LABEL: Record<Variant, string> = {
   primary: "text-primary-foreground",
@@ -60,6 +60,8 @@ export function IconButton(props: {
   label: string;
   onPress?: () => void;
   tone?: Tone;
+  /** Beside a command. */
+  onTerminal?: boolean;
   disabled?: boolean;
 }) {
   return (
@@ -67,14 +69,9 @@ export function IconButton(props: {
       onPress={() => props.onPress?.()}
       disabled={props.disabled}
       accessibilityLabel={props.label}
-      class={`size-7 items-center justify-center rounded-(--radius) ${SURFACE.ghost} ${press} ${focusRing} active:scale-95`}
+      class={`size-7 items-center justify-center rounded-sm ${props.onTerminal ? onTerminal : SURFACE.ghost} ${press} ${focusRing} active:scale-95`}
       tooltip={
-        <Tooltip
-          offset={6}
-          class="rounded-sm bg-foreground px-2 py-1 transition-opacity duration-[120ms]"
-          startingClass="opacity-0"
-          endingClass="opacity-0"
-        >
+        <Tooltip offset={6} {...tooltip}>
           <Text class="text-xs text-background">{props.label}</Text>
         </Tooltip>
       }

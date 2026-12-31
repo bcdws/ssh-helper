@@ -46,7 +46,7 @@ export function Update() {
     >
       <If when={next.notes?.trim()}>
         {(notes) => (
-          <Scroll class="max-h-60 min-h-0 shrink rounded-(--radius) border border-border bg-muted" contentClass="p-3">
+          <Scroll class="max-h-60 min-h-0 shrink rounded-lg bg-card" contentClass="p-4">
             <Text class="text-sm text-foreground select-text">{notes()}</Text>
           </Scroll>
         )}

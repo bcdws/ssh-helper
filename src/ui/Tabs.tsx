@@ -13,8 +13,8 @@ export function Segments<T extends string>(props: {
     <Base
       orientation="horizontal"
       accessibilityLabel={props.label}
-      class="flex-row self-start rounded-(--radius) bg-muted p-0.5"
-      indicatorClass="inset-y-0.5 rounded-sm border border-border bg-background"
+      class="flex-row self-start rounded-(--radius) bg-accent p-0.5"
+      indicatorClass="inset-y-0.5 rounded-sm bg-segment shadow-xs"
     >
       <Each of={props.options} key={(option) => option.value}>
         {(option) => (
@@ -23,7 +23,7 @@ export function Segments<T extends string>(props: {
             onPress={() => props.onChange(option().value)}
             class={`group min-h-7 justify-center rounded-sm px-3 ${focusRing}`}
           >
-            <Text class="text-sm text-muted-foreground transition-colors duration-[120ms] group-hover:text-foreground group-selected:text-foreground">
+            <Text class="text-sm text-muted-foreground transition-colors duration-[120ms] group-hover:text-foreground group-selected:font-medium group-selected:text-foreground">
               {option().title}
             </Text>
           </Tab>

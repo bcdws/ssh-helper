@@ -3,7 +3,7 @@ import type { CoreState } from "./core/types";
 import { asks, BACKUP_KEYS, PASSWORD, PIN } from "./test/core";
 
 const launch = (core: Partial<CoreState> = {}, storage: Record<string, string> = {}): Promise<App> =>
-  open("./test/Harness.tsx", { platform: "windows", width: 960, height: 640, locale: "zh-CN", storage: { core: JSON.stringify(core), ...storage } });
+  open("./test/Harness.tsx", { platform: "windows", width: 1040, height: 900, locale: "zh-CN", storage: { core: JSON.stringify(core), ...storage } });
 
 const WITH_PIN = { pinDigits: 6, pinSet: true };
 const settings = (more: Partial<CoreState["settings"]> = {}) => ({ settings: { approval: "ask" as const, grantMinutes: 10, autoLockMinutes: 0, ...more } });
@@ -11,26 +11,26 @@ const settings = (more: Partial<CoreState["settings"]> = {}) => ({ settings: { a
 test("makes a key of the kind chosen", async () => {
   const app = await launch({ keys: [] });
   await app.press("role:tab[密钥]");
-  await app.press("role:button[生成…]");
+  await app.press("role:button[生成新密钥…]");
   expect(app.shows("text:/老服务器、路由器/")).toBe(true);
   await app.type("label:名称", "router");
   await app.press("RSA 4096");
   await app.press("role:dialog >> role:button[生成]");
-  await app.waitFor("text:/^rsa4096 /");
+  await app.waitFor("text:/^rsa4096 ·/");
 });
 
-test("sets a PIN, which then unlocks without a button", async () => {
+test("sets a PIN, which then unlocks", async () => {
   const app = await launch();
   await app.press("role:tab[设置]");
   await app.press("role:button[设置…]");
   await app.press("role:button[启用]");
-  expect(app.shows("请输入 6 位数字")).toBe(true);
-  await app.type("label:PIN，6 位数字", PIN);
-  await app.type("label:再输入一次，6 位数字", "111111");
+  expect(app.shows("请输入 4 位或 6 位数字")).toBe(true);
+  await app.type("label:PIN", PIN);
+  await app.type("label:再输入一次", "111111");
   await app.type("label:主密码", "wrong password");
   await app.press("role:button[启用]");
   expect(app.shows("两次输入不一致")).toBe(true);
-  await app.type("label:再输入一次，6 位数字", PIN);
+  await app.type("label:再输入一次", PIN);
   await app.press("role:button[启用]");
   await app.waitFor("主密码不正确");
   await app.clear("label:主密码");
@@ -39,14 +39,28 @@ test("sets a PIN, which then unlocks without a button", async () => {
   await app.waitFor("role:button[关闭]");
   await app.press("role:button[锁定]");
   await app.waitFor("已锁定");
-  await app.type("label:PIN，6 位数字", PIN);
+  await app.type("label:PIN", PIN);
+  await app.submit("label:PIN");
   await app.waitFor("role:tab[主机]");
 });
 
 test("a PIN opens the app after a restart where there is a security chip", async () => {
   const app = await launch({ vault: "locked", ...WITH_PIN });
   expect(app.shows("label:主密码")).toBe(false);
-  await app.type("label:PIN，6 位数字", PIN);
+  // Nothing tells how long it is: not the field, and not something happening at the last digit.
+  expect(app.count("label:PIN")).toBe(1);
+  await app.type("label:PIN", "12");
+  await app.submit("label:PIN");
+  expect(app.shows("PIN 至少 4 位数字")).toBe(true);
+  await app.clear("label:PIN");
+  await app.type("label:PIN", "1234");
+  await app.submit("label:PIN");
+  await app.waitFor("PIN 不正确，还可以试 4 次");
+  expect(app.texts().some((text) => /6/.test(text))).toBe(false);
+  await app.type("label:PIN", PIN);
+  await app.wait(300);
+  expect(app.shows("已锁定")).toBe(true);
+  await app.press("role:button[解锁]");
   await app.waitFor("web-1");
   await app.press("role:tab[设置]");
   await app.waitFor("text:/重新打开应用后也能用/");
@@ -58,10 +72,12 @@ test("a PIN opens the app after a restart where there is a security chip", async
 test("a PIN that was wrong too often gives way to the master password", async () => {
   const app = await launch({ vault: "locked", ...WITH_PIN });
   for (const left of [4, 3, 2, 1]) {
-    await app.type("label:PIN，6 位数字", "000000");
+    await app.type("label:PIN", "000000");
+    await app.submit("label:PIN");
     await app.waitFor(`PIN 不正确，还可以试 ${left} 次`);
   }
-  await app.type("label:PIN，6 位数字", "000000");
+  await app.type("label:PIN", "000000");
+  await app.submit("label:PIN");
   await app.waitFor("PIN 已停用，请输入主密码");
   await app.type("label:主密码", PASSWORD);
   await app.press("role:button[解锁]");
@@ -71,22 +87,21 @@ test("a PIN that was wrong too often gives way to the master password", async ()
 test("a PIN confirms what the master password did, but for a backup and another password", async () => {
   const app = await launch(WITH_PIN);
   await app.press("role:tab[设置]");
-  await app.press("label:AI 操作前");
-  await app.press("role:option[不询问]");
+  await app.press("role:radio[不询问]");
   await app.waitFor("改为“不询问”");
   await app.press("role:dialog >> role:button[更改]");
   await app.waitFor("请输入 PIN");
-  await app.type("label:PIN，6 位数字", "000000");
+  await app.type("label:PIN", "000000");
   await app.press("role:dialog >> role:button[更改]");
   await app.waitFor("PIN 不正确，还可以试 4 次");
-  await app.type("label:PIN，6 位数字", PIN);
+  await app.type("label:PIN", PIN);
   await app.press("role:dialog >> role:button[更改]");
-  await app.waitFor("text:/只有护栏会拦/");
+  await app.waitUntil(() => app.accessibility("role:radio[不询问]")?.checked === "true");
 
   await app.press("role:button[更改…] >> nth=1");
-  await app.type("label:当前 PIN，6 位数字", PIN);
-  await app.type("label:新 PIN，6 位数字", "135790");
-  await app.type("label:再输入一次，6 位数字", "135790");
+  await app.type("label:当前 PIN", PIN);
+  await app.type("label:新 PIN", "135790");
+  await app.type("label:再输入一次", "135790");
   await app.press("role:dialog >> role:button[更改]");
   await app.waitFor("PIN 已更改");
 
@@ -99,9 +114,10 @@ test("a PIN confirms what the master password did, but for a backup and another 
   await app.press("role:dialog >> role:button[取消]");
 
   await app.press("role:tab[密钥]");
-  await app.press("role:button[安装到本机…] >> nth=2");
+  await app.press("role:tab[github]");
+  await app.press("role:button[安装到本机…]");
   await app.waitFor("text:/IdentityFile ~\\/.ssh\\/id_github/");
-  await app.type("label:PIN，6 位数字", PIN);
+  await app.type("label:PIN", PIN);
   await app.press("role:button[安装]");
   await app.waitFor("已安装到 Windows 的 ~/.ssh/id_github");
 });
@@ -111,7 +127,7 @@ test("allows with the PIN, or with the master password instead", async () => {
   await app.wait(700);
   await app.press("role:button[允许这次]");
   expect(app.shows("请输入 PIN")).toBe(true);
-  await app.type("label:PIN，6 位数字", PIN);
+  await app.type("label:PIN", PIN);
   // Typing it allows nothing by itself: there is more than one way to say yes.
   expect(app.shows("claude-code 要在 web-1 上执行命令")).toBe(true);
   await app.press("role:button[允许这次]");

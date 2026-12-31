@@ -13,11 +13,13 @@
   "windows": { "assets": ["bin/ssh-core.exe"] },
   "window": {
     "title": "SSH Helper",
-    "defaultSize": { "width": 960, "height": 640 },
+    "defaultSize": { "width": 400, "height": 340 },
     "defaultPosition": "center",
-    "minSize": { "width": 720, "height": 480 },
-    "titleBar": { "style": "hidden", "height": 48 },
-    "restoreBounds": true
+    "sizeToContent": "height",
+    "resizable": false,
+    "minimizable": false,
+    "maximizable": false,
+    "titleBar": { "style": "hidden", "height": 48 }
   },
   "capabilities": {
     "clipboard": true,
@@ -25,6 +27,6 @@
     "picker": true,
     "openUrl": { "schemes": ["https"] },
     "process": { "execute": ["ssh-core"] },
-    "windows": { "kinds": ["normal", "panel"], "max": 2 }
+    "windows": { "kinds": ["normal", "panel"], "max": 3 }
   }
 }

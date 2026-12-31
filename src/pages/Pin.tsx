@@ -1,15 +1,9 @@
 // The PIN: a few digits instead of the master password. Without a security chip, only until the app is started again.
 import { signal } from "nsh";
-import { call, hasChip, pinDigits, pinSet, reason } from "../core/store";
-import { Button, Dialog, Digits, notify, Row, Segments } from "../ui";
+import { call, hasChip, pinSet, pinWorks, reason } from "../core/store";
+import { Button, Dialog, Field, notify, Row } from "../ui";
 import { action } from "../ui/action";
-import { Labeled } from "../ui/Field";
-import { createProof, isRefusal, ProofField } from "./Proof";
-
-const LENGTHS = [
-  { value: "4", title: "4 位" },
-  { value: "6", title: "6 位" },
-] as const;
+import { createProof, digitsOf, isRefusal, ProofField } from "./Proof";
 
 const exceptions = () =>
   hasChip()
@@ -17,7 +11,6 @@ const exceptions = () =>
     : "导出备份和更改主密码仍要主密码。这台电脑没有可用的安全芯片（TPM），所以重新打开应用后的第一次也要。";
 
 function SetPin(props: { onClose: () => void }) {
-  const length = signal<"4" | "6">("6");
   const pin = signal("");
   const again = signal("");
   const proof = createProof();
@@ -25,7 +18,7 @@ function SetPin(props: { onClose: () => void }) {
   const another = pinSet();
   const tried = signal(false);
   const failure = signal<string | null>(null);
-  const short = () => (tried() && pin().length < Number(length()) ? `请输入 ${length()} 位数字` : null);
+  const short = () => (tried() && ![4, 6].includes(pin().length) ? "请输入 4 位或 6 位数字" : null);
   const differs = signal<string | null>(null);
   const save = action(async () => {
     tried.set(true);
@@ -33,7 +26,7 @@ function SetPin(props: { onClose: () => void }) {
     const given = proof.read();
     if (short()) return;
     if (again() !== pin()) {
-      // Cells are typed again rather than corrected.
+      // Unseen digits are typed again rather than corrected.
       again.set("");
       return differs.set("两次输入不一致");
     }
@@ -53,22 +46,24 @@ function SetPin(props: { onClose: () => void }) {
       error={failure()}
     >
       {another ? <ProofField proof={proof} pinLabel="当前 PIN" autoFocus onSubmit={save.start} /> : null}
-      <Labeled label="长度">
-        <Segments
-          label="长度"
-          options={LENGTHS}
-          value={length()}
-          onChange={(value) => {
-            length.set(value);
-            pin.set("");
-            again.set("");
-            differs.set(null);
-            tried.set(false);
-          }}
-        />
-      </Labeled>
-      <Digits label={another ? "新 PIN" : "PIN"} length={Number(length())} value={pin()} onChange={pin.set} error={short()} />
-      <Digits label="再输入一次" length={Number(length())} value={again()} onChange={(value) => (again.set(value), differs.set(null))} error={differs()} />
+      <Field
+        label={another ? "新 PIN" : "PIN"}
+        help="4 位或 6 位数字"
+        masked
+        digits
+        autoFocus={!another}
+        value={pin()}
+        onChange={(value) => pin.set(digitsOf(value))}
+        error={short()}
+      />
+      <Field
+        label="再输入一次"
+        masked
+        digits
+        value={again()}
+        onChange={(value) => (again.set(digitsOf(value)), differs.set(null))}
+        error={differs()}
+      />
       {another ? null : <ProofField proof={proof} onSubmit={save.start} />}
     </Dialog>
   );
@@ -79,7 +74,7 @@ export function PinRow() {
   const clear = action(() => call("vault.clearPin", {}));
   const help = () => {
     if (!pinSet()) return "用 4 位或 6 位数字代替主密码";
-    if (!pinDigits()) return "连续输错太多次，已停用。锁定后用主密码解锁就会恢复";
+    if (!pinWorks()) return "连续输错太多次，已停用。锁定后用主密码解锁就会恢复";
     return `${exceptions()}连续输错 5 次会停用`;
   };
   return (

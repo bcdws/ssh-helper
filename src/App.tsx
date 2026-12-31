@@ -1,5 +1,5 @@
 // The windows and the tray. The core outlives both windows.
-import { effect, signal, View } from "nsh";
+import { effect, signal, untracked, View } from "nsh";
 import { Application, Tray, Window } from "nsh/desktop";
 import { ApprovalWindow } from "./ApprovalWindow";
 import { call, vault, waiting } from "./core/store";
@@ -11,20 +11,49 @@ import { Toaster } from "./ui";
 function Main() {
   return (
     <View class="flex-1 bg-background">
-      <If when={vault() === "open"} else={<Gate />}>
-        <Shell />
-      </If>
+      <Shell />
       <Toaster />
     </View>
   );
 }
 
+function Locked() {
+  return (
+    <View>
+      <Gate />
+      <Toaster />
+    </View>
+  );
+}
+
+type Name = "main" | "gate";
+
 export function App() {
   const shown = signal(true);
+  // One of the two: the small one until the vault opens.
+  const fitting = (): Name => (vault() === "open" ? "main" : "gate");
+  const current = signal<{ name: Name; activate: boolean }>({ name: fitting(), activate: true });
   const show = () => {
+    current.update(({ name }) => ({ name, activate: true }));
     shown.set(true);
-    Window.get("main")?.focus();
+    Window.get(current().name)?.focus();
   };
+  let before = vault();
+  effect(() => {
+    const state = vault();
+    const name = fitting();
+    untracked(() => {
+      const known = before !== null && state !== null;
+      before = state;
+      if (name === current().name) return;
+      // Locked by itself, or unlocked in the approval window, while the user is elsewhere: no window comes up over that.
+      const used = !known || !!Window.get(current().name)?.state()?.focused;
+      if (!used) shown.set(false);
+      current.set({ name, activate: used });
+    });
+  });
+  const open = (name: Name) => shown() && current().name === name;
+  const follow = (name: Name) => ({ open }: { open: boolean }) => current().name === name && shown.set(open);
   Application.on("reopen", show);
   void startChecking();
   effect(() => {
@@ -45,15 +74,32 @@ export function App() {
   });
   return (
     <>
-      {/* nsh.json sets these for the first opening only; one from the tray needs them here. */}
+      {/* The first to open; nsh.json has the same for its first frame. */}
+      <Window
+        id="gate"
+        title="SSH Helper"
+        open={open("gate")}
+        onOpenChange={follow("gate")}
+        activate={current().activate}
+        defaultSize={{ width: 400, height: 340 }}
+        defaultPosition="center"
+        sizeToContent="height"
+        resizable={false}
+        minimizable={false}
+        maximizable={false}
+        titleBar={{ style: "hidden", height: 48 }}
+      >
+        {Locked}
+      </Window>
       <Window
         id="main"
         title="SSH Helper"
-        open={shown()}
-        onOpenChange={({ open }) => shown.set(open)}
-        defaultSize={{ width: 960, height: 640 }}
+        open={open("main")}
+        onOpenChange={follow("main")}
+        activate={current().activate}
+        defaultSize={{ width: 1040, height: 680 }}
         defaultPosition="center"
-        minSize={{ width: 720, height: 480 }}
+        minSize={{ width: 760, height: 520 }}
         titleBar={{ style: "hidden", height: 48 }}
         restoreBounds
       >
