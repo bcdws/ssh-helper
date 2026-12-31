@@ -4,8 +4,8 @@ import { took } from "../core/text";
 import type { AuthKind, Host } from "../core/types";
 import { chosen, matching, searched, show } from "../core/view";
 import {
-  type Action, AddMenu, Button, Card, confirm, CopyButton, Detail, type DotTone, Empty, Fact, Icon, keyLabel, Link,
-  ListRow, MoreMenu, NoMatch, Notice, notify, Pill, Row, Rows, Section, shortcut, Split, Switch, Tile, Value,
+  type Action, AddMenu, Button, Card, confirm, CopyButton, Detail, Dot, type DotTone, Empty, Fact, Icon, keyLabel, Link,
+  ListRow, Mark, MoreMenu, NoMatch, Notice, notify, Pill, Row, Rows, Section, shortcut, Split, Switch, Tile, Value,
 } from "../ui";
 import { action } from "../ui/action";
 import { EventLine } from "./Activity";
@@ -84,17 +84,31 @@ function HostRow(props: { host: Host; selected: boolean; onEdit: () => void }) {
     >
       <Tile icon="server" tone={STATE[props.host.state].tone} busy={props.host.state === "connecting"} />
       <View class="min-w-0 flex-1 gap-0.5">
-        <Text class="truncate text-sm font-medium text-foreground">{props.host.alias}</Text>
+        <View class="flex-row items-center gap-1.5">
+          <Text class="min-w-0 shrink truncate text-sm font-medium text-foreground">{props.host.alias}</Text>
+          <If when={props.host.hidden}>
+            <Mark label="对 AI 隐藏">
+              <Icon name="eyeOff" tone="muted" size="sm" />
+            </Mark>
+          </If>
+          <If when={props.host.running > 0}>
+            <Mark label={`${props.host.running} 个命令运行中`}>
+              <Icon name="terminal" tone="success" size="sm" />
+              <Text class="text-xs font-medium text-success tabular-nums">{String(props.host.running)}</Text>
+            </Mark>
+          </If>
+        </View>
         <Text class="truncate font-mono text-xs text-muted-foreground">{`${props.host.user}@${props.host.host}`}</Text>
       </View>
-      <If when={props.host.running > 0}>
-        <Text class="text-xs text-success tabular-nums">{`${props.host.running} 个运行中`}</Text>
+      <If when={props.host.state === "ready"}>
+        <Mark label="已连接">
+          <Dot tone="success" />
+        </Mark>
       </If>
       <If when={props.host.state === "down"}>
-        <Text class="text-xs text-destructive">{props.host.offered ? "指纹变了" : "连接失败"}</Text>
-      </If>
-      <If when={props.host.hidden}>
-        <Icon name="eyeOff" tone="muted" size="sm" />
+        <Mark label={props.host.offered ? "指纹变了" : "连接失败"}>
+          <Icon name="warning" tone="destructive" size="sm" />
+        </Mark>
       </If>
     </ListRow>
   );

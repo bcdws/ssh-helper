@@ -1,13 +1,13 @@
 // The shapes pages are made of.
 import type { JSX } from "nsh";
 import { cleanup, Clipboard, createMotion, Image, Scroll, signal, Text, View } from "nsh";
-import { Button as Base, TitleBar } from "nsh/base";
+import { Button as Base, TitleBar, Tooltip } from "nsh/base";
 import brand from "../../icon.svg";
 import { isDark, switchScheme } from "../core/scheme";
 import { IconButton } from "./Button";
 import { Icon, type IconName, type Tone } from "./Icon";
 import { Spinner } from "./Spinner";
-import { focusRing } from "./tokens";
+import { focusRing, tooltip } from "./tokens";
 
 /** The app's own icon. */
 export function Brand(props: { size?: "sm" | "lg" }) {
@@ -154,6 +154,23 @@ export function Dot(props: { tone: DotTone }) {
 }
 
 export type DotTone = "muted" | "success" | "warning" | "destructive";
+
+/** A small sign in a list's row: an icon or a dot that names itself under the pointer. The row's `about` says it too. */
+export function Mark(props: { label: string; children: JSX.Element }) {
+  return (
+    <View
+      class="h-5 min-w-3.5 shrink-0 flex-row items-center justify-center gap-1"
+      accessibilityLabel={props.label}
+      tooltip={
+        <Tooltip offset={6} {...tooltip}>
+          <Text class="text-xs text-background">{props.label}</Text>
+        </Tooltip>
+      }
+    >
+      {props.children}
+    </View>
+  );
+}
 
 /** A state in a word, with its color beside it. */
 export function Status(props: { tone: DotTone; children: string }) {

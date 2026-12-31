@@ -31,6 +31,20 @@ test("imports the hosts chosen from the SSH config", async () => {
   await app.waitFor("已导入 2 台主机、1 把代码网站的密钥");
 });
 
+test("says in the list which hosts are connected", async () => {
+  const app = await launch();
+  expect(app.shows("role:tab[web-1] >> label:1 个命令运行中")).toBe(true);
+  expect(app.shows("role:tab[db-1] >> label:连接失败")).toBe(true);
+  expect(app.shows("role:tab[legacy] >> label:指纹变了")).toBe(true);
+  expect(app.shows("role:tab[bastion] >> label:已连接")).toBe(false);
+  await app.press("role:tab[db-1]");
+  await app.press("role:button[测试连接]");
+  await app.waitFor("role:tab[db-1] >> label:已连接");
+  // Still there once another one is shown.
+  await app.press("role:tab[bastion]");
+  expect(app.shows("role:tab[db-1] >> label:已连接")).toBe(true);
+});
+
 test("hides a host from the AI and shows it again", async () => {
   const app = await launch();
   await app.press("role:switch[对 AI 可见]");

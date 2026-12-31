@@ -11,7 +11,7 @@ export { Select } from "./Select";
 export { Spinner } from "./Spinner";
 export { keyLabel, shortcut } from "./shortcut";
 export { Detail, ListRow, NoMatch, Rows, RowsTitle, Split } from "./Split";
-export { Badge, Brand, Card, Code, CopyButton, Dot, Empty, Fact, Link, Notice, Page, Pill, Row, SchemeButton, Section, Status, Tile, Value } from "./Surface";
+export { Badge, Brand, Card, Code, CopyButton, Dot, Empty, Fact, Link, Mark, Notice, Page, Pill, Row, SchemeButton, Section, Status, Tile, Value } from "./Surface";
 export type { DotTone } from "./Surface";
 export { Segments } from "./Tabs";
 export { notify, Toaster } from "./Toast";
