@@ -3,9 +3,11 @@ import { effect, signal, untracked, View } from "nsh";
 import { Application, Tray, Window } from "nsh/desktop";
 import { ApprovalWindow } from "./ApprovalWindow";
 import { call, vault, waiting } from "./core/store";
+import { closeTerminals } from "./core/terminals";
 import { startChecking, update, updateShown } from "./core/updates";
 import { Gate } from "./pages/Gate";
 import { Shell } from "./Shell";
+import { TerminalWindows } from "./TerminalWindow";
 import { Toaster } from "./ui";
 
 function Main() {
@@ -45,6 +47,8 @@ export function App() {
     untracked(() => {
       const known = before !== null && state !== null;
       before = state;
+      // Nobody reads on in what they showed. When the core went away, they say so themselves.
+      if (state && state !== "open") closeTerminals();
       if (name === current().name) return;
       // Locked by itself, or unlocked in the approval window, while the user is elsewhere: no window comes up over that.
       const used = !known || !!Window.get(current().name)?.state()?.focused;
@@ -105,6 +109,7 @@ export function App() {
       >
         {Main}
       </Window>
+      <TerminalWindows />
       <ApprovalWindow />
     </>
   );

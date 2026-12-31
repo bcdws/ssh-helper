@@ -758,3 +758,163 @@ async fn a_backup_brings_a_git_key_to_another_computer() {
     service.handle("backup.restore", json!({ "path": backup, "first": first, "second": second })).await.unwrap();
     assert_eq!(service.state()["vault"], "open");
 }
+
+/// A terminal as the window sees it.
+struct Term {
+    app: App,
+    id: String,
+    shown: tokio::sync::mpsc::UnboundedReceiver<Value>,
+}
+
+impl Term {
+    async fn new(sshd: &Sshd) -> Self {
+        let app = App::new().await;
+        let id = app.add_host(sshd, "box", true).await;
+        let (window, shown) = tokio::sync::mpsc::unbounded_channel();
+        app.service.core.terminals.show_in(window);
+        Term { app, id, shown }
+    }
+
+    async fn open(&self, term: u64) {
+        self.app.ui("term.open", json!({ "term": term, "id": self.id, "cols": 90, "rows": 30 })).await;
+    }
+
+    /// Opens it with a plain shell that is ready to read: the user's own may
+    /// drop what is typed while it starts.
+    async fn open_plain(&mut self, term: u64) {
+        self.open(term).await;
+        self.note("term.input", json!({ "term": term, "text": "exec sh -c 'echo rea\"\"dy; exec sh'\r" }));
+        self.until(term, "ready").await;
+    }
+
+    fn note(&self, method: &str, params: Value) {
+        assert!(self.app.service.note(method, &params));
+    }
+
+    async fn next(&mut self) -> Option<Value> {
+        tokio::time::timeout(Duration::from_secs(10), self.shown.recv()).await.ok().flatten().map(|message| {
+            assert_eq!(message["event"], "terminal");
+            message["data"].clone()
+        })
+    }
+
+    /// Reads on, as the window does, until `text` was shown.
+    async fn until(&mut self, term: u64, text: &str) -> String {
+        let mut all = String::new();
+        while !all.contains(text) {
+            let data = self.next().await.unwrap_or_else(|| panic!("no {text:?} in {all:?}"));
+            self.note("term.taken", json!({ "term": data["term"] }));
+            // Another one may still have something to say.
+            if data["term"] == term {
+                all += data["text"].as_str().unwrap_or_else(|| panic!("ended after {all:?}: {data}"));
+            }
+        }
+        all
+    }
+
+    async fn ended(&mut self) -> Value {
+        while let Some(data) = self.next().await {
+            if !data["end"].is_null() {
+                return data["end"].clone();
+            }
+        }
+        panic!("it did not end");
+    }
+
+    /// The states of what the activity list has, newest first, once none of it runs.
+    async fn settled(&self) -> Vec<Value> {
+        for _ in 0..200 {
+            let events = self.app.service.state()["activity"].as_array().unwrap().clone();
+            if events.iter().all(|event| event["state"] != "running") {
+                return events;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("still running: {}", self.app.service.state()["activity"]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_user_types_in_a_terminal() {
+    let Some(sshd) = sshd() else { return };
+    let mut term = Term::new(&sshd).await;
+    term.open_plain(1).await;
+    // Not asked about, not kept from a hidden host, and listed as the user's own.
+    let state = term.app.service.state();
+    assert_eq!(state["approvals"], json!([]));
+    assert_eq!((&state["activity"][0]["tool"], &state["activity"][0]["client"], &state["activity"][0]["state"]), (&json!("terminal"), &json!("你"), &json!("running")));
+
+    // The echo has the sum unsolved: only the answer matches. Every key is a message of its own.
+    for key in "stty size; echo 终端-$((40+2)) $TERM\r".chars() {
+        term.note("term.input", json!({ "term": 1, "text": key.to_string() }));
+    }
+    let shown = term.until(1, "终端-42 xterm-256color").await;
+    assert!(shown.contains("30 90"), "{shown}");
+    term.note("term.size", json!({ "term": 1, "cols": 120, "rows": 40 }));
+    term.note("term.input", json!({ "term": 1, "text": "stty size\r" }));
+    term.until(1, "40 120").await;
+
+    term.note("term.input", json!({ "term": 1, "text": "exit 3\r" }));
+    assert_eq!(term.ended().await, json!({ "lost": false, "code": 3 }));
+    let events = term.settled().await;
+    assert_eq!((events.len(), &events[0]["state"]), (1, &json!("ok")));
+    assert!(!events[0].to_string().contains("stty"), "what is typed is not kept");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_waits_for_the_window_and_can_be_stopped() {
+    let Some(sshd) = sshd() else { return };
+    let mut term = Term::new(&sshd).await;
+    term.open_plain(1).await;
+    term.note("term.input", json!({ "term": 1, "text": "echo flo''od; yes\r" }));
+    term.until(1, "flood").await;
+    // Nothing more is taken: only a few messages come, and another terminal on the connection goes on.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let mut ahead = 0;
+    while term.shown.try_recv().is_ok() {
+        ahead += 1;
+    }
+    assert!((1..=8).contains(&ahead), "{ahead}");
+    term.open_plain(2).await;
+    // Ctrl+C gets to the first one, and its shell answers again.
+    for _ in 0..ahead {
+        term.note("term.taken", json!({ "term": 1 }));
+    }
+    term.note("term.close", json!({ "term": 2 }));
+    term.note("term.input", json!({ "term": 1, "text": "\u{3}" }));
+    term.note("term.input", json!({ "term": 1, "text": "echo sto''pped\r" }));
+    term.until(1, "stopped").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn terminals_end_with_the_lock_and_the_connection() {
+    let Some(sshd) = sshd() else { return };
+    let mut term = Term::new(&sshd).await;
+    for id in 1..=5 {
+        term.open(id).await;
+    }
+    let order = |id: &str| json!({ "term": 9, "id": id, "cols": 80, "rows": 24 });
+    assert_eq!(term.app.refused("term.open", order(&term.id)).await, "too_many");
+    term.note("term.close", json!({ "term": 5 }));
+    while term.app.service.core.terminals.reserve(9).is_none() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(term.app.refused("term.open", order("none")).await, "missing");
+
+    sshd.drop_connections();
+    for _ in 1..=4 {
+        assert_eq!(term.ended().await, json!({ "lost": true, "code": null }));
+    }
+    term.settled().await;
+    // The connection comes back for the next one.
+    term.open(6).await;
+    term.app.ui("vault.lock", json!({})).await;
+    assert_eq!(term.app.refused("term.open", order(&term.id)).await, "locked");
+    term.app.ui("vault.unlock", json!({ "password": PASSWORD })).await;
+    let events = term.settled().await;
+    assert_eq!((events.len(), &events[0]["state"], &events[0]["detail"]), (6, &json!("ok"), &json!("")));
+
+    drop(sshd);
+    assert_eq!(term.app.refused("term.open", order(&term.id)).await, "connection_refused");
+    assert_eq!(term.settled().await[0]["state"], "connection_refused");
+}

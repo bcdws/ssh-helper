@@ -1,4 +1,4 @@
-// What the AI asks for and what it did: requests to answer first, then the last calls.
+// What the AI asks for and what it did: requests to answer first, then the last calls, with the user's own terminals.
 import { computed, signal, Text, View } from "nsh";
 import { Button as Base } from "nsh/base";
 import { activity, approvals, call, hosts } from "../core/store";
@@ -23,7 +23,10 @@ const STATE: Record<string, { text: string; tone: DotTone }> = {
   policy_denied: { text: "被护栏拦下", tone: "destructive" },
   cancelled: { text: "已取消", tone: "muted" },
 };
-const stateOf = (event: Event) => STATE[event.state] ?? { text: "出错", tone: "destructive" as const };
+/** A terminal of the user's own: nothing in it is judged. */
+const TERMINAL: typeof STATE = { running: { text: "已打开", tone: "success" }, ok: { text: "已关闭", tone: "muted" } };
+const stateOf = (event: Event) =>
+  (event.tool === "terminal" ? TERMINAL[event.state] : undefined) ?? STATE[event.state] ?? { text: "出错", tone: "destructive" as const };
 const wrong = (event: Event) => stateOf(event).tone === "destructive";
 const verb = (tool: string) => VERB[tool] ?? tool;
 
@@ -73,7 +76,7 @@ function RequestRow(props: { entry: Approval; selected: boolean }) {
 function EventRow(props: { event: Event; selected: boolean }) {
   return (
     <ListRow name={props.event.text} about={stateOf(props.event).text} selected={props.selected} onPress={pick(eventId(props.event))}>
-      <Tile icon={toolIcon(props.event.tool)} tone={wrong(props.event) ? "destructive" : "muted"} busy={props.event.state === "running"} />
+      <Tile icon={toolIcon(props.event.tool)} tone={wrong(props.event) ? "destructive" : "muted"} busy={props.event.state === "running" && props.event.tool !== "terminal"} />
       <View class="min-w-0 flex-1 gap-0.5">
         <Text class="truncate font-mono text-xs text-foreground">{props.event.text}</Text>
         <Under text={[props.event.alias, props.event.state !== "ok" && stateOf(props.event).text]} at={props.event.at} />

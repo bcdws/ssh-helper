@@ -20,6 +20,7 @@ pub mod pool;
 pub mod redact;
 pub mod service;
 pub mod sshconfig;
+pub mod terminal;
 pub mod tools;
 pub mod transfer;
 pub mod vault;

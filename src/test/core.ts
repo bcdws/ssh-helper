@@ -125,6 +125,20 @@ export function fakeCore(initial: Partial<CoreState>): Connect {
         case "host.test":
           host(params.id, { state: "ready", error: null });
           return { ms: 42 };
+        case "term.open": {
+          const there = state.hosts.find((one) => one.id === params.id)!;
+          if (there.offered) fail("host_key_mismatch", "主机指纹与已信任的不一致");
+          if (there.state === "down") fail("auth_failed", there.error!);
+          const { term, cols, rows } = params;
+          setTimeout(() => tell({ event: "terminal", data: { term, text: `size ${cols > 20 && rows > 5}\r\n$ ` } }), 20);
+          return {};
+        }
+        // Echoes, and ends as a shell does on Ctrl+D. "!" cuts the connection.
+        case "term.input": {
+          const { term, text } = params;
+          const end = text === "\x04" ? { lost: false, code: 0 } : text === "!" ? { lost: true, code: null } : undefined;
+          return tell({ event: "terminal", data: end ? { term, end } : { term, text } });
+        }
         case "host.hide":
           return host(params.id, { hidden: params.hidden });
         case "host.trust":
@@ -194,7 +208,8 @@ export function fakeCore(initial: Partial<CoreState>): Connect {
         const { id, method, params } = JSON.parse(line);
         setTimeout(() => {
           try {
-            tell({ id, result: handle(method, params) ?? {} });
+            const result = handle(method, params) ?? {};
+            if (id !== undefined) tell({ id, result });
           } catch (error) {
             tell({ id, error });
           }

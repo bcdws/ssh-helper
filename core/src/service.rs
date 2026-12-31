@@ -2,7 +2,8 @@
 //!
 //! The window sends `{id, method, params}` and gets `{id, result}` or
 //! `{id, error: {code, message}}`. Everything it displays comes in one
-//! `{event: "state", data}` message, sent again whenever it changed.
+//! `{event: "state", data}` message, sent again whenever it changed. What an
+//! open terminal shows comes in `{event: "terminal", data}` messages.
 
 use crate::core::Core;
 use crate::errors::Code;
@@ -12,6 +13,7 @@ use crate::keys::{self, KeyError, NewKind};
 use crate::mcp::{Mcp, hash_token};
 use crate::pool::lock;
 use crate::sshconfig::{self, Found, Home};
+use crate::terminal::{self, End};
 use crate::vault::{ApprovalMode, AuthKind, Contents, Host, Key, Opener, Site, VaultError, backup_has_keys, new_backup_keys, new_token, write_atomic, write_json};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -450,6 +452,26 @@ impl Service {
         done
     }
 
+    /// What the window says about an open terminal. It gets no answer, and is
+    /// done at once: keys have to arrive in the order they were typed. False
+    /// when it is something else.
+    pub fn note(&self, method: &str, params: &Value) -> bool {
+        let terminals = &self.core.terminals;
+        let id = params["term"].as_u64().unwrap_or(0);
+        let size = |name: &str| params[name].as_u64().map_or(1, |value| value.clamp(1, 1000) as u32);
+        match method {
+            "term.input" => {
+                self.core.touch();
+                terminals.input(id, params["text"].as_str().unwrap_or(""));
+            }
+            "term.size" => terminals.resize(id, size("cols"), size("rows")),
+            "term.taken" => terminals.taken(id),
+            "term.close" => terminals.close(id),
+            _ => return false,
+        }
+        true
+    }
+
     async fn dispatch(self: &Arc<Self>, method: &str, params: Value) -> Result<Value> {
         let core = self.core.clone();
         match method {
@@ -509,6 +531,30 @@ impl Service {
                 core.changed.notify_one();
                 let took = core.pool.connection(target).connect().await.map_err(|failure| wrong(failure.code.as_str(), explain(failure.code)))?;
                 return Ok(json!({ "ms": took.as_millis() as u64 }));
+            }
+            "term.open" => {
+                let form = form!(params, term: u64, id: String, cols: u32, rows: u32);
+                let session = core.terminals.reserve(form.term).ok_or_else(|| wrong("too_many", format!("最多同时打开 {} 个终端", terminal::MOST)))?;
+                let found = core.vault.read(|contents| {
+                    contents.hosts.iter().find(|host| host.id == form.id).map(|host| (host.alias.clone(), core.target(contents, host)))
+                })?;
+                let (alias, target) = found.ok_or_else(|| wrong("missing", "这台主机已经不存在"))?;
+                core.changed.notify_one();
+                let event = core.activity.start("你", &alias, "terminal", "打开终端");
+                core.activity.running(event);
+                match core.pool.connection(target).shell(form.cols.clamp(1, 1000), form.rows.clamp(1, 1000)).await {
+                    Ok(channel) => {
+                        tokio::spawn(async move {
+                            let detail = if session.run(channel).await == End::Lost { explain(Code::TransportLost) } else { "" };
+                            core.activity.end(event, "ok", detail);
+                        });
+                    }
+                    Err(failure) => {
+                        let reason = if failure.code == Code::Error { "服务器没有允许打开终端" } else { explain(failure.code) };
+                        core.activity.end(event, failure.code.as_str(), reason);
+                        return Err(wrong(failure.code.as_str(), reason));
+                    }
+                }
             }
             "host.disconnect" => core.pool.close(&form!(params, id: String).id),
             "host.hide" => {

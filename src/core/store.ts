@@ -1,7 +1,7 @@
 // The core's state, as signals, and calls to it.
 import { computed, signal } from "nsh";
 import type { Connect, Link } from "./link";
-import type { CoreState, Methods } from "./types";
+import type { CoreState, Methods, Notes, TerminalMessage } from "./types";
 
 export class CoreError extends Error {
   constructor(
@@ -39,6 +39,7 @@ let connect: Connect | null = null;
 let link: Link | null = null;
 let last = 0;
 const pending = new Map<number, Pending>();
+const listeners = new Map<number, (message: TerminalMessage) => void>();
 let ended: (() => void) | null = null;
 
 function gone(message: string) {
@@ -47,19 +48,23 @@ function gone(message: string) {
   fault.update((known) => known ?? message);
   for (const call of pending.values()) call.reject(new CoreError("gone", message));
   pending.clear();
+  for (const [term, listener] of [...listeners]) listener({ term, end: { lost: true, code: null } });
   ended?.();
 }
 
 function receive(line: string) {
   const message = JSON.parse(line) as {
-    event?: "state" | "fatal";
+    event?: "state" | "fatal" | "terminal";
     data?: unknown;
     id?: number;
     result?: unknown;
     error?: { code: string; message: string };
   };
   if (message.event === "state") state.set(message.data as CoreState);
-  else if (message.event === "fatal") fault.set((message.data as { message: string }).message);
+  else if (message.event === "terminal") {
+    const said = message.data as TerminalMessage;
+    listeners.get(said.term)?.(said);
+  } else if (message.event === "fatal") fault.set((message.data as { message: string }).message);
   else if (message.id !== undefined) {
     const call = pending.get(message.id);
     pending.delete(message.id);
@@ -107,6 +112,23 @@ export function call<M extends keyof Methods>(method: M, params: Methods[M][0]):
       reject(new CoreError("gone", "后台核心没有响应"));
     }
   });
+}
+
+/** Hears what terminal `term` sends, until the function given back is called. */
+export function listen(term: number, listener: (message: TerminalMessage) => void) {
+  listeners.set(term, listener);
+  return () => {
+    listeners.delete(term);
+  };
+}
+
+/** Tells the core something that has no answer. */
+export function tell<M extends keyof Notes>(method: M, params: Notes[M]) {
+  try {
+    link?.send(JSON.stringify({ method, params }));
+  } catch {
+    // It is going away, and says so itself.
+  }
 }
 
 /** What went wrong, for the user. */

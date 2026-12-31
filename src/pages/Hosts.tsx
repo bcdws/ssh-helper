@@ -1,5 +1,6 @@
 import { computed, signal, Text, View } from "nsh";
 import { activity, call, hosts, keys, reason } from "../core/store";
+import { openTerminal } from "../core/terminals";
 import { took } from "../core/text";
 import type { AuthKind, Host } from "../core/types";
 import { chosen, matching, searched, show } from "../core/view";
@@ -54,6 +55,7 @@ function ChangedKey(props: { id: string; offered: NonNullable<Host["offered"]> }
 function commands(host: () => Host) {
   return {
     hide: action((hidden: boolean) => call("host.hide", { id: host().id, hidden })),
+    terminal: action(async () => openTerminal(host())),
     disconnect: action(() => call("host.disconnect", { id: host().id })),
     remove: action(async () => {
       const { id, alias, keyId } = host();
@@ -63,10 +65,11 @@ function commands(host: () => Host) {
   };
 }
 const disconnecting = (host: Host, run: () => void): Action => ({ label: "断开连接", icon: "plug", onSelect: run, disabled: host.state !== "ready" });
+const opening = (run: () => void): Action => ({ label: "打开终端", icon: "terminal", onSelect: run });
 const removing = (run: () => void): Action => ({ label: "删除…", icon: "trash", onSelect: run, destructive: true });
 
 function HostRow(props: { host: Host; selected: boolean; onEdit: () => void }) {
-  const { hide, disconnect, remove } = commands(() => props.host);
+  const { hide, terminal, disconnect, remove } = commands(() => props.host);
   return (
     <ListRow
       name={props.host.alias}
@@ -74,6 +77,7 @@ function HostRow(props: { host: Host; selected: boolean; onEdit: () => void }) {
       selected={props.selected}
       onPress={() => chosen.hosts.set(props.host.id)}
       actions={[
+        opening(terminal.start),
         { label: "编辑…", icon: "pencil", onSelect: props.onEdit },
         props.host.hidden
           ? { label: "让 AI 看到", icon: "eye", onSelect: () => void hide.start(false) }
@@ -115,7 +119,7 @@ function HostRow(props: { host: Host; selected: boolean; onEdit: () => void }) {
 }
 
 function HostDetail(props: { host: Host; onEdit: () => void }) {
-  const { hide, disconnect, remove } = commands(() => props.host);
+  const { hide, terminal, disconnect, remove } = commands(() => props.host);
   const outcome = signal<{ ok: boolean; text: string } | null>(null);
   const test = action(async () => {
     outcome.set(null);
@@ -151,6 +155,9 @@ function HostDetail(props: { host: Host; onEdit: () => void }) {
           </Notice>
         </If>
         <View class="flex-row flex-wrap items-center gap-2">
+          <Button icon="terminal" onPress={terminal.start}>
+            打开终端
+          </Button>
           <Button icon="activity" onPress={test.start} loading={test.busy()}>
             测试连接
           </Button>
@@ -196,7 +203,7 @@ function HostDetail(props: { host: Host; onEdit: () => void }) {
           </If>
         }
       >
-        <If when={recent().length} else={<Text class="text-sm text-muted-foreground">AI 还没有在这台主机上做过什么</Text>}>
+        <If when={recent().length} else={<Text class="text-sm text-muted-foreground">还没有活动</Text>}>
           <Card>
             <Each of={recent()} key={(event) => event.id}>
               {(event) => <EventLine event={event()} onPress={() => show("activity", `event-${event().id}`, props.host.alias)} />}

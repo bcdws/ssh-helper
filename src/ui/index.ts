@@ -14,5 +14,7 @@ export { Detail, ListRow, NoMatch, Rows, RowsTitle, Split } from "./Split";
 export { Badge, Brand, Card, Code, CopyButton, Dot, Empty, Fact, Link, Mark, Notice, Page, Pill, Row, SchemeButton, Section, Status, Tile, Value } from "./Surface";
 export type { DotTone } from "./Surface";
 export { Segments } from "./Tabs";
+export { Terminal } from "./Terminal";
+export type { TerminalRef } from "./Terminal";
 export { notify, Toaster } from "./Toast";
 export { Checkbox, Switch } from "./Toggle";

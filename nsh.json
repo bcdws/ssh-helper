@@ -27,6 +27,6 @@
     "picker": true,
     "openUrl": { "schemes": ["https"] },
     "process": { "execute": ["ssh-core"] },
-    "windows": { "kinds": ["normal", "panel"], "max": 3 }
+    "windows": { "kinds": ["normal", "panel"], "max": 8 }
   }
 }

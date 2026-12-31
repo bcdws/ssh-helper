@@ -138,6 +138,23 @@ export interface InstallPlan {
   kept: string[];
 }
 
+/** What an open terminal sends: output, or how it ended. */
+export interface TerminalMessage {
+  term: number;
+  text?: string;
+  /** `lost`: the connection went away. Else the shell ended, with its exit code. */
+  end?: { lost: boolean; code: number | null };
+}
+
+/** What the window says about an open terminal. There is no answer. */
+export interface Notes {
+  "term.input": { term: number; text: string };
+  "term.size": { term: number; cols: number; rows: number };
+  /** One message of output was shown; the core sends only a few ahead of that. */
+  "term.taken": { term: number };
+  "term.close": { term: number };
+}
+
 export interface InstallOrder {
   id: string;
   place: number;
@@ -160,6 +177,8 @@ export interface Methods {
   "host.hide": [{ id: string; hidden: boolean }, object];
   "host.test": [{ id: string }, { ms: number }];
   "host.disconnect": [{ id: string }, object];
+  /** Answers once the shell runs. `term` is a new number, made up here. */
+  "term.open": [{ term: number; id: string; cols: number; rows: number }, object];
   "host.trust": [{ id: string; fingerprint: string }, object];
   "key.import": [{ name: string; text?: string; path?: string; passphrase?: string; sites?: string }, { id: string }];
   "key.generate": [{ name: string; kind: NewKeyKind }, { id: string }];

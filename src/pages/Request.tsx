@@ -11,7 +11,7 @@ import { createProof, ProofField } from "./Proof";
 /** A second press meant for the request before must not answer this one. */
 const SETTLE = 600;
 
-export const VERB: Record<string, string> = { ssh_run: "执行命令", ssh_transfer: "传输文件", ssh_hosts: "查看主机列表" };
+export const VERB: Record<string, string> = { ssh_run: "执行命令", ssh_transfer: "传输文件", ssh_hosts: "查看主机列表", terminal: "终端" };
 
 export const toolIcon = (tool: string): IconName => (tool === "ssh_transfer" ? "transfer" : "terminal");
 

@@ -51,6 +51,7 @@ async fn main() {
     tokio::task::spawn_blocking(ssh_core::icon::refresh);
     let known_hosts = ssh_core::sshconfig::own_home().map(|home| home.dir.join(".ssh").join("known_hosts"));
     let service = Service::new(dir, known_hosts);
+    service.core.terminals.show_in(lines.clone());
     service.listen().await;
 
     tokio::spawn({
@@ -74,6 +75,9 @@ async fn main() {
     let mut input = BufReader::new(tokio::io::stdin()).lines();
     while let Ok(Some(line)) = input.next_line().await {
         let Ok(mut request) = serde_json::from_str::<Value>(&line) else { continue };
+        if service.note(request["method"].as_str().unwrap_or(""), &request["params"]) {
+            continue;
+        }
         let (service, lines) = (service.clone(), lines.clone());
         tokio::spawn(async move {
             let id = request["id"].clone();

@@ -4,6 +4,7 @@
 use crate::activity::Activity;
 use crate::approvals::Approvals;
 use crate::pool::{Auth, HostKeys, Pool, Target, lock};
+use crate::terminal::Terminals;
 use crate::vault::{AuthKind, Contents, Host, Vault};
 use russh::keys::PrivateKey;
 use sha2::{Digest, Sha256};
@@ -23,6 +24,7 @@ pub struct Core {
     pub pool: Pool,
     pub approvals: Approvals,
     pub activity: Activity,
+    pub terminals: Terminals,
     /// Something the window shows is different now.
     pub changed: Arc<Notify>,
     /// Opened keys by id: opening a protected one takes a while.
@@ -62,6 +64,7 @@ impl Core {
             pool: Pool::new(Arc::new(Pins { vault: vault.clone(), changed: changed.clone(), known_hosts })),
             approvals: Approvals::new(changed.clone()),
             activity: Activity::new(changed.clone()),
+            terminals: Terminals::default(),
             dir,
             vault,
             changed,
@@ -86,6 +89,7 @@ impl Core {
     /// End what still uses the contents from before.
     pub fn drop_open(&self) {
         self.approvals.deny_all();
+        self.terminals.close_all();
         self.pool.close_all();
         lock(&self.keys).clear();
         self.changed.notify_one();

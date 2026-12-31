@@ -11,7 +11,7 @@ use crate::re;
 use crate::redact::one_line;
 use russh::client::{self, AuthResult, Handle, Msg};
 use russh::keys::{Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-use russh::{Channel, ChannelMsg, ChannelWriteHalf, Sig};
+use russh::{Channel, ChannelMsg, ChannelWriteHalf, Pty, Sig};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -328,6 +328,17 @@ fn open_transport<'a>(
     })
 }
 
+/// The host's answer to a request on a channel: something when it agreed.
+async fn accepted(channel: &mut Channel<Msg>) -> Option<()> {
+    loop {
+        match channel.wait().await? {
+            ChannelMsg::Success => return Some(()),
+            ChannelMsg::Failure | ChannelMsg::Close => return None,
+            _ => {}
+        }
+    }
+}
+
 // ── one host ────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug)]
@@ -561,6 +572,45 @@ impl Connection {
         opened
     }
 
+    /// A new channel. When the shared connection turns out to be dead, it is
+    /// tried once more on a new one.
+    async fn open_channel(&self) -> Result<(Arc<Live>, Channel<Msg>)> {
+        let mut retried = false;
+        loop {
+            let live = self.ensure().await?;
+            match tokio::time::timeout(CONNECT_TIMEOUT, live.handle.channel_open_session()).await.unwrap_or(Err(russh::Error::ConnectionTimeout)) {
+                Ok(channel) => return Ok((live, channel)),
+                Err(error @ russh::Error::ChannelOpenFailure(_)) => {
+                    return Err(Failure::new(Code::Error, format!("{} refused a new channel: {error}", self.describe())));
+                }
+                Err(error) => {
+                    self.drop_live(&live).await;
+                    if std::mem::replace(&mut retried, true) {
+                        return Err(Failure::new(Code::TransportLost, format!("{} is not connected: {error}", self.describe())));
+                    }
+                }
+            }
+        }
+    }
+
+    // ── a terminal ──────────────────────────────────────────────────────────
+
+    /// The user's login shell, in a terminal of that size.
+    pub async fn shell(&self, cols: u32, rows: u32) -> Result<Channel<Msg>> {
+        let (_, mut channel) = self.open_channel().await?;
+        let started = tokio::time::timeout(CONNECT_TIMEOUT, async {
+            channel.request_pty(true, "xterm-256color", cols, rows, 0, 0, &[(Pty::IUTF8, 1)]).await.ok()?;
+            accepted(&mut channel).await?;
+            channel.request_shell(true).await.ok()?;
+            accepted(&mut channel).await
+        });
+        if started.await.ok().flatten().is_some() {
+            return Ok(channel);
+        }
+        let _ = channel.close().await;
+        Err(Failure::new(Code::Error, format!("{} did not open a terminal", self.describe())))
+    }
+
     // ── commands ────────────────────────────────────────────────────────────
 
     /// Run one command in a channel of its own.
@@ -575,29 +625,9 @@ impl Connection {
             () = cancel.cancelled() => return Err(Failure::cancelled()),
         };
         let deadline = Instant::now() + request.timeout;
-        let mut retried = false;
-        let (live, channel) = loop {
-            let live = tokio::select! {
-                live = self.ensure() => live?,
-                () = cancel.cancelled() => return Err(Failure::cancelled()),
-            };
-            let opened = tokio::select! {
-                opened = live.handle.channel_open_session() => opened,
-                () = cancel.cancelled() => return Err(Failure::cancelled()),
-                () = tokio::time::sleep(CONNECT_TIMEOUT) => Err(russh::Error::ConnectionTimeout),
-            };
-            match opened {
-                Ok(channel) => break (live, channel),
-                Err(error @ russh::Error::ChannelOpenFailure(_)) => {
-                    return Err(Failure::new(Code::Error, format!("{} refused a new channel: {error}", self.describe())));
-                }
-                Err(error) => {
-                    self.drop_live(&live).await;
-                    if std::mem::replace(&mut retried, true) {
-                        return Err(Failure::new(Code::TransportLost, format!("{} is not connected: {error}", self.describe())));
-                    }
-                }
-            }
+        let (live, channel) = tokio::select! {
+            opened = self.open_channel() => opened?,
+            () = cancel.cancelled() => return Err(Failure::cancelled()),
         };
         let (answer, answered) = oneshot::channel();
         // The channel outlives this call when the caller is answered early.
