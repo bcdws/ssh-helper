@@ -118,6 +118,25 @@ test("answers requests one at a time, and not by a second press meant for the fi
   await app.waitFor("role:button[允许这次]", { state: "gone" });
 });
 
+test("keeps the whole approval window on the screen, whatever its height", async () => {
+  const long = Array.from({ length: 40 }, (_, line) => `echo ${line}`).join("\n");
+  const app = await launch({ approvals: [{ ...asks.plain, text: long }, asks.second], settings: { approval: "password", grantMinutes: 10, autoLockMinutes: 0 } });
+  const place = () => app.window("approval").state()!.bounds;
+  const end = () => place().origin.y + place().size.height;
+  await app.wait(700);
+  const tall = place().size.height;
+  const bottom = end();
+  expect(tall > 320).toBe(true);
+  // The driver's display is 1080 high.
+  expect(bottom <= 1080).toBe(true);
+  // It grows by the message.
+  await app.press("role:button[允许这次]");
+  await app.waitUntil(() => place().size.height > tall && end() === bottom);
+  // The next one is shorter.
+  await app.press("role:button[拒绝]");
+  await app.waitUntil(() => place().size.height < tall && end() === bottom);
+});
+
 test("allows with the master password when the setting asks for it", async () => {
   const app = await launch({ approvals: [asks.hidden], settings: { approval: "password", grantMinutes: 10, autoLockMinutes: 0 } });
   expect(app.shows("text:/看不见/")).toBe(true);
